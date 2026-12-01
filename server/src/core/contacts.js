@@ -660,18 +660,19 @@ function createContacts(ctx) {
       await api.setWhatsappReachability(contactId, 'ok');
       if (!Number.isInteger(Number(accountId)) || !accountId) return;
       const key = { contact_id: contactId, account_id: Number(accountId) };
-      const moved = await ctx
-        .knex(T.waWindows)
-        .where(key)
-        .andWhere('last_inbound_at', '<', at)
-        .update({ last_inbound_at: at });
-      if (affected(moved) === 0 && !(await ctx.knex(T.waWindows).where(key).first())) {
-        try {
-          await ctx.knex(T.waWindows).insert({ ...key, last_inbound_at: at });
-        } catch {
-          // A parallel webhook inserted it; keep the newer time.
-          await ctx.knex(T.waWindows).where(key).andWhere('last_inbound_at', '<', at).update({ last_inbound_at: at });
+      // Move the time forward only (webhooks arrive out of order, in parallel).
+      const forward = () =>
+        ctx.knex(T.waWindows).where(key).andWhere('last_inbound_at', '<', at).update({ last_inbound_at: at });
+      if (affected(await forward()) === 0) {
+        if (!(await ctx.knex(T.waWindows).where(key).first())) {
+          try {
+            await ctx.knex(T.waWindows).insert({ ...key, last_inbound_at: at });
+          } catch {
+            // A parallel webhook inserted it first.
+          }
         }
+        // A parallel webhook may have inserted an older time meanwhile.
+        await forward();
       }
     },
 
