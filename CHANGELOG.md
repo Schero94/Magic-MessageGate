@@ -13,6 +13,7 @@ Release type: patch (`fix:`). No breaking change.
 * seven.io delivery reports: the `timestamp` (now Unix seconds with a fraction, `"1629785280.3369"`) sets the status time again; the old `YYYY-MM-DD hh:mm:ss` format is still read.
 * seven.io SMS carry `ttl` (validity in minutes) when the message deadline is shorter than seven.io's 48-hour default, so the network drops an SMS that could not be delivered in time.
 * Telegram is paced as the Bot FAQ asks: one message per second per chat and 30 per second per bot by default (an account `perSecond` limit overrides the bot default).
+* Account cards show the send rate where one applies ("Sends up to 20 messages per second" for Business App numbers, "Sends up to 30 messages per second, 1 per second to each chat" for Telegram), and their padding shrinks on phones. The reason for Twilio 63036 says that RCS is skipped for 72 hours, and "file too large" names the 5 MB MMS limit of RCS with Twilio's SMS fallback.
 * Contract tests pin the seven.io OpenAPI at `adc5f23` and use the current webhook examples.
 
 ## [1.4.1](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.0...messagegate-v1.4.1) (2026-12-01)

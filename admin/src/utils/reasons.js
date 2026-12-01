@@ -98,7 +98,10 @@ export function reasonText(t, code) {
     case 'TWILIO_30007':
       return t('reason.TWILIO_30007', 'The carrier filtered the message as spam.');
     case 'TWILIO_63036':
-      return t('reason.TWILIO_63036', 'The number cannot be reached over RCS (device not RCS capable or offline).');
+      return t(
+        'reason.TWILIO_63036',
+        'The number cannot be reached over RCS (device not RCS capable or offline). MessageGate skips RCS for this number for 72 hours.'
+      );
     case 'TWILIO_63035':
       return t('reason.TWILIO_63035', 'The RCS sender is not approved for this carrier or country yet.');
     case 'TWILIO_30006':
