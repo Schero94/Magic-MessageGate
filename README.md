@@ -38,13 +38,13 @@ Send a template from your Strapi code, or from any other service, with one call.
 
 People often ask for things that WhatsApp, Telegram and SMS providers don't offer. Here is what is possible:
 
-| Question                | WhatsApp (Cloud API)                                                                  | Telegram (Bot API)                   | SMS                        | What MessageGate does                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------- | ------------------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Does the number exist?  | No check before sending. The first send tells you: error 131026 means not on WhatsApp | Only for people who started your bot | Paid carrier lookups exist | Free format check; optional Twilio line-type lookup (cached, budget-capped); learns "not on WhatsApp" from the first send |
-| Is the person online?   | Not available                                                                         | Not available                        | Not available              | Shows the **last activity** instead: last reply, last delivery, last read                                                 |
-| Has the person read it? | Yes, a `read` status, unless the recipient turned read receipts off                   | No read receipts for bots            | Delivery receipt only      | A timeline per message and a read rate per template; read rates are a lower bound                                         |
-| Can it receive RCS?     | –                                                                                     | –                                    | –                          | Twilio has no RCS check. MessageGate sends with RCS and learns from error 63036, then falls back to SMS                   |
-| Is the number active?   | –                                                                                     | –                                    | HLR lookups (paid)         | Optional seven.io HLR check, cached; can stop sends to unassigned numbers (`NUMBER_INACTIVE`)                             |
+| Question                | WhatsApp (Cloud API)                                                                                                                          | Telegram (Bot API)                   | SMS                          | What MessageGate does                                                                                                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Does the number exist?  | No check before sending. Error 131026 on the first send means WhatsApp could not deliver (not on WhatsApp, terms not accepted, or an old app) | Only for people who started your bot | Paid carrier lookups exist   | Free format check; optional Twilio line-type lookup (cached, budget-capped); learns "not reachable on WhatsApp" from the first send and tries again later                                                     |
+| Is the person online?   | Not available                                                                                                                                 | Not available                        | Not available                | Shows the **last activity** instead: last reply, last delivery, last read                                                                                                                                     |
+| Has the person read it? | Yes, a `read` status, unless the recipient turned read receipts off                                                                           | No read receipts for bots            | Delivery receipt only        | A timeline per message and a read rate per template; read rates are a lower bound                                                                                                                             |
+| Can it receive RCS?     | –                                                                                                                                             | –                                    | Twilio has no RCS lookup API | Sends with RCS and falls back to SMS on error 63036, which can also mean the phone is off or offline, so RCS is tried again later. With Twilio's own SMS fallback on, Twilio checks RCS support when it sends |
+| Is the number active?   | –                                                                                                                                             | –                                    | HLR lookups (paid)           | Optional seven.io HLR check, cached; can stop sends to unassigned numbers (`NUMBER_INACTIVE`)                                                                                                                 |
 
 ## Quick start
 
@@ -125,7 +125,7 @@ What the account owner sets up once at Meta:
 
 1. A **Meta business portfolio** and a **Meta app** with the WhatsApp product. **Business verification** raises your sending limits.
 2. A **phone number**: a new number for the API, or your existing **WhatsApp Business App** number. Meta calls the second option _coexistence_: you keep using the app on your phone, and Strapi sends through the API.
-3. A payment method in WhatsApp Manager. Meta charges per delivered template message, by category (marketing, utility, authentication); see [Meta's pricing page](https://developers.facebook.com/docs/whatsapp/pricing).
+3. A payment method in WhatsApp Manager. Meta charges per delivered template message, by category (marketing, utility, authentication). Since 2026-10-01 Meta also charges utility templates sent inside the 24-hour window, and service messages (free-text replies) beyond 1,000 per phone number and month; see [Meta's pricing page](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing).
 
 Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 
@@ -443,12 +443,12 @@ Strapi creates and changes database tables at startup. For the first deploy, and
 
 ## Costs
 
-MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message ([pricing](https://developers.facebook.com/docs/whatsapp/pricing)), Twilio per RCS message, seven.io or Twilio per SMS, Twilio per line-type lookup ([Lookup pricing](https://www.twilio.com/en-us/user-authentication-identity/pricing/lookup)) and seven.io per HLR check (0.01 EUR on the [seven.io price list](https://www.seven.io/en/prices/)). Lookups are cached for 30 days, and the monthly budget stops them when it is used up. Telegram is free. The sandbox costs nothing.
+MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond 1,000 per number and month ([pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing)); MessageGate's cost estimate counts template categories only, Twilio per RCS message, seven.io or Twilio per SMS, Twilio per line-type lookup ([Lookup pricing](https://www.twilio.com/en-us/user-authentication-identity/pricing/lookup)) and seven.io per HLR check (0.01 EUR on the [seven.io price list](https://www.seven.io/en/prices/)). Lookups are cached for 30 days, and the monthly budget stops them when it is used up. Telegram is free. The sandbox costs nothing.
 
 ## FAQ
 
 **Can MessageGate check whether a number has WhatsApp or RCS before sending?**
-No. Neither Meta's Cloud API nor Twilio has such a check. MessageGate learns it from the first send and falls back to the next channel. Unofficial WhatsApp checks are not used.
+No. Neither Meta's Cloud API nor Twilio offers a lookup for it. MessageGate learns it from the first send and falls back to the next channel. For RCS, Twilio checks the device itself when it sends, but only with its own SMS fallback on (MessageGate's "Let Twilio fall back to SMS"); MessageGate sends `rcs:` numbers, which turns that fallback off, so its own chain decides. Error 63036 can be temporary (phone off or offline), so a learned "not RCS capable" expires. Unofficial WhatsApp checks are not used.
 
 **Does MessageGate send e-mail?**
 No. E-mail is an opt-in last step of the chain that hands the message to Magic Mail; it is off by default.
@@ -467,6 +467,18 @@ No. It is only used for the optional, off-by-default e-mail step of the fallback
 
 **Can I connect my personal WhatsApp number?**
 No. Only a WhatsApp Business App number (coexistence) or a new number can be connected through the official API.
+
+**What do I need to subscribe to for Embedded Signup and coexistence?**
+On the Meta app's webhook: `messages`, `message_template_status_update` and `user_preferences`. For WhatsApp Business App numbers (coexistence) Meta also asks for `account_update`, `history`, `smb_app_state_sync` and `smb_message_echoes` ([guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md)). MessageGate accepts these webhooks but does not import synced history, contacts or messages sent from the app.
+
+**Why does a WhatsApp contact have no phone number?**
+WhatsApp users can choose a username. Since April 2026 Meta then leaves out the phone number (`from`) unless you exchanged messages with that number in the last 30 days or have it in your contact book, and sends a business-scoped user ID (BSUID, like `DE.1234…`) instead ([Meta's guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids)). MessageGate (from 1.4) stores such a contact by that ID and shows `@username`; replies work, but SMS, RCS and WhatsApp authentication templates need the phone number.
+
+**What does error 131026 mean?**
+WhatsApp could not deliver the message. Meta lists several causes: the number is not on WhatsApp, the user has not accepted the current terms, or the app is too old ([error codes](https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes)). Several of these pass, so MessageGate (from 1.4) skips WhatsApp for that contact for 30 days, or until the contact writes or a message is delivered, and uses the next channel meanwhile.
+
+**Do I need to register US numbers for SMS?**
+For US recipients, yes, with Twilio. Messages from a US 10-digit long code (10DLC) number that is not linked to an approved A2P 10DLC campaign are blocked (Twilio error 30034; [A2P 10DLC](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc)), and US or Canadian toll-free numbers cannot send SMS until their toll-free verification is approved ([toll-free verification](https://www.twilio.com/docs/messaging/compliance/toll-free/console-onboarding)). Register in the Twilio Console before you send; MessageGate shows the Twilio error code when a message is refused.
 
 ## Migrating from Magic WhatsApp
 

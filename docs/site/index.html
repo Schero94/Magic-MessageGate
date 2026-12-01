@@ -85,7 +85,7 @@
                 "name": "Can MessageGate check whether a number has WhatsApp or RCS before sending?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Neither Meta's Cloud API nor Twilio has such a check. MessageGate learns it from the first send and falls back to the next channel. Unofficial WhatsApp checks are not used."
+                  "text": "No. Neither Meta's Cloud API nor Twilio offers a lookup for it. MessageGate learns it from the first send and falls back to the next channel. Twilio checks RCS support itself only when its own SMS fallback is on, and error 63036 can be temporary (phone off or offline). Unofficial WhatsApp checks are not used."
                 }
               },
               {
@@ -122,10 +122,26 @@
               },
               {
                 "@type": "Question",
+                "name": "Why does a WhatsApp contact have no phone number?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "WhatsApp users can choose a username. Since April 2026 Meta then leaves out the phone number unless you exchanged messages or calls with that number in the last 30 days or have it in your contact book, and sends a business-scoped user ID instead. MessageGate (from 1.4) stores such a contact by that ID and replies to it; SMS, RCS and WhatsApp authentication templates need the phone number."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do I need to register US numbers for SMS?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "For US recipients, yes, with Twilio: messages from an unregistered US 10DLC number are blocked (error 30034) until the number is linked to an approved A2P 10DLC campaign, and toll-free numbers need an approved toll-free verification before they can send to the US or Canada."
+                }
+              },
+              {
+                "@type": "Question",
                 "name": "What does it cost?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if you turn them on. Telegram and the sandbox are free."
+                  "text": "MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond 1,000 per number and month; Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if you turn them on. Telegram and the sandbox are free."
                 }
               }
             ]
@@ -364,7 +380,7 @@
               <tbody>
                 <tr>
                   <th scope="row">Does the number exist?</th>
-                  <td>No check before sending; error 131026 on the first send means "not on WhatsApp"</td>
+                  <td>No check before sending; error 131026 on the first send means WhatsApp could not deliver (not on WhatsApp, terms not accepted or an old app)</td>
                   <td>Only for people who started your bot</td>
                   <td>Paid carrier lookups</td>
                   <td>Free format check, optional paid lookup, learns from the first send</td>
@@ -373,8 +389,8 @@
                   <th scope="row">Can it receive RCS?</th>
                   <td>–</td>
                   <td>–</td>
-                  <td>Twilio has no RCS check</td>
-                  <td>Tries RCS, learns from error 63036, falls back to SMS</td>
+                  <td>Twilio has no RCS lookup API</td>
+                  <td>Tries RCS and falls back to SMS on error 63036, which can be temporary, so RCS is tried again later</td>
                 </tr>
                 <tr>
                   <th scope="row">Is the person online?</th>
@@ -541,7 +557,11 @@
           <h3>WhatsApp</h3>
           <p>
             You need a Meta business portfolio, a Meta app with the WhatsApp product and a payment method. Meta charges per
-            delivered template message (<a href="https://developers.facebook.com/docs/whatsapp/pricing">pricing</a>).
+            delivered template message, and since 2026-10-01 also for utility templates inside the 24-hour window and
+            for service messages beyond 1,000 per number and month (<a href="https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing">pricing</a>). Subscribe the Meta
+            app to <code>messages</code>, <code>message_template_status_update</code> and <code>user_preferences</code>;
+            coexistence numbers also need <code>account_update</code>, <code>history</code>,
+            <code>smb_app_state_sync</code> and <code>smb_message_echoes</code>.
             Connect a new number, or your existing WhatsApp Business App number by QR code (coexistence), through
             <strong>Connect with Meta</strong>, or paste the credentials by hand. For the Meta window, allow
             <code>https://connect.facebook.net</code> in <code>script-src</code> and <code>https://www.facebook.com</code>
@@ -667,8 +687,9 @@ module.exports = { 'magic-messagegate': { enabled: true, config: sandboxConfig()
             <details>
               <summary>Can MessageGate check whether a number has WhatsApp or RCS before sending?</summary>
               <p>
-                No. Neither Meta's Cloud API nor Twilio has such a check. MessageGate learns it from the first send
-                and falls back to the next channel. Unofficial WhatsApp checks are not used.
+                No. Neither Meta's Cloud API nor Twilio offers a lookup for it. MessageGate learns it from the first send
+                and falls back to the next channel. Twilio checks RCS support itself only when its own SMS fallback is
+                on, and error 63036 can be temporary (phone off or offline). Unofficial WhatsApp checks are not used.
               </p>
             </details>
             <details>
@@ -701,11 +722,29 @@ module.exports = { 'magic-messagegate': { enabled: true, config: sandboxConfig()
               </p>
             </details>
             <details>
+              <summary>Why does a WhatsApp contact have no phone number?</summary>
+              <p>
+                WhatsApp users can choose a username. Since April 2026 Meta then leaves out the phone number unless you
+                exchanged messages or calls with that number in the last 30 days or have it in your contact book, and sends a business-scoped user ID instead.
+                MessageGate (from 1.4) stores such a contact by that ID and replies to it; SMS, RCS and WhatsApp
+                authentication templates need the phone number.
+              </p>
+            </details>
+            <details>
+              <summary>Do I need to register US numbers for SMS?</summary>
+              <p>
+                For US recipients, yes, with Twilio: messages from an unregistered US 10DLC number are blocked (error
+                30034) until the number is linked to an approved A2P 10DLC campaign, and toll-free numbers need an
+                approved toll-free verification before they can send to the US or Canada.
+              </p>
+            </details>
+            <details>
               <summary>What does it cost?</summary>
               <p>
-                MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message,
-                Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if you turn them on. Telegram and
-                the sandbox are free.
+                MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and
+                since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond
+                1,000 per number and month; Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if
+                you turn them on. Telegram and the sandbox are free.
               </p>
             </details>
           </div>
