@@ -13,7 +13,7 @@ Do:
 - Send through `strapi.plugin('magic-messagegate').service('messages').send(...)` on the server, or `POST /api/magic-messagegate/messages` with a Strapi **API token** from another service.
 - Pass an `idempotencyKey` for every send that may be retried by your code (order id, event id). A second call with the same key returns the first message with `duplicate: true` and sends nothing.
 - Pass `notAfter` for anything time-bound (login codes, appointment reminders). A message is never sent after it, not even by an admin retry.
-- Use approved WhatsApp templates for business-initiated messages. Free text (`text`) only works inside the 24-hour window after the contact's last WhatsApp message.
+- Use approved WhatsApp templates for business-initiated messages. Free text (`text`) only works inside the 24-hour window after the contact's last WhatsApp message to the same business number; MessageGate sends it through that number.
 - Record consent (`POST /consent` or `service('contacts').grantConsent`) when your app collects it. Sending needs `granted` consent for the channel (also for `rcs`) unless the template category is `AUTHENTICATION` and you pass `transactional: true`.
 - Switch on `error.details.code`, never on the message text.
 - Listen to the `messagegate.*` events on `strapi.eventHub` instead of polling. Do the work after the event (queue it in your app); never block the provider webhook.
@@ -247,7 +247,7 @@ Statuses only move forward: a late `delivered` after `read` is ignored. Retries:
 }
 ```
 
-- `whatsapp`: `unknown`, `ok` (a message was delivered) or `unreachable` (Meta reported 131026).
+- `whatsapp`: `unknown`, `ok` (a message was delivered or the contact wrote on WhatsApp) or `unreachable` (Meta reported 131026 within the last 30 days; an inbound WhatsApp message or a delivery clears it, and after 30 days WhatsApp is tried again).
 - `remote`: the cached Twilio line-type result when `remote` is on (the default) and the Twilio lookup is configured, otherwise `null`.
 - `rcs` (with `rcs: true`): `unknown`, `capable` (an RCS message was delivered) or `not_capable` (Twilio 63036 within the last 30 days).
 - `hlr` (with `hlr: true`): seven.io HLR (`GET /api/lookup/hlr`). `active` is `true` (assigned; `reachable`, or `absent` = switched off), `false` (`not_valid` or `bad_number`) or `null` (unknown). Paid; cached for `lookup.cacheDays` (30) in the database; counts against `lookup.monthlyBudget` together with Twilio lookups. `LOOKUP_DISABLED` when HLR is not configured.
@@ -258,6 +258,8 @@ Statuses only move forward: a late `delivered` after `read` is ignored. Retries:
 ## Inbound messages
 
 Every message a contact sends (WhatsApp, RCS, Telegram, SMS) is stored once and announced once:
+
+WhatsApp users who use a username may arrive without a phone number (Meta omits `from` since April 2026). MessageGate then stores the contact by its business-scoped user ID (BSUID, encrypted, `contact.phoneMasked: null`, `contact.waHandle` such as `@name`), and replies to it go out with Meta's `recipient` field. Such a contact cannot get SMS, RCS or WhatsApp authentication templates (`PHONE_REQUIRED`). Meta's `system` messages (`user_changed_number`, `user_changed_user_id`) update the contact and are not stored as inbound messages.
 
 ```js
 strapi
@@ -409,12 +411,14 @@ strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
 | `ATTACHMENT_NOT_FOUND`        | 404  | the media library file does not exist                                                |
 | `TEMPLATE_NOT_APPROVED`       | 409  | WhatsApp template not approved by Meta yet, or RCS card not created on Twilio        |
 | `NO_CONSENT`                  | 409  | no granted consent for the channel                                                   |
-| `SUPPRESSED`                  | 409  | contact suppressed (opted out, blocked the bot, not on WhatsApp)                     |
+| `SUPPRESSED`                  | 409  | contact suppressed (opted out, blocked the bot, 131026 in the last 30 days, 130403)  |
 | `WINDOW_CLOSED`               | 409  | free text outside the 24-hour WhatsApp window (use a template)                       |
 | `NO_ACCOUNT`                  | 409  | no active account for the channel                                                    |
 | `NO_ROUTE`                    | 409  | no channel in the chain can reach the contact                                        |
 | `NOT_LINKED`                  | 409  | contact has not linked Telegram                                                      |
 | `RCS_NOT_CAPABLE`             | 409  | the number cannot receive RCS (learned from Twilio 63036)                            |
+| `PHONE_REQUIRED`              | 409  | WhatsApp authentication template to a contact known only by its WhatsApp user ID     |
+| `MARKETING_STOPPED`           | 409  | WhatsApp marketing template to a contact who stopped marketing messages (131050)     |
 | `NUMBER_INACTIVE`             | 409  | HLR says the number is not assigned (`lookup.blockInactiveNumbers`)                  |
 | `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment                                     |
 | `MEDIA_NOT_READY`             | 409  | inbound file pending, quarantined or failed (`details.status`, `details.code`)       |
@@ -425,6 +429,7 @@ strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
 | `PAYLOAD_PURGED`              | 409  | the message content was already removed by retention                                 |
 | `LOOKUP_DISABLED`             | 409  | paid lookup (Twilio or HLR) not configured                                           |
 | `EMBEDDED_SIGNUP_DISABLED`    | 409  | Meta Embedded Signup not configured on the server                                    |
+| `AUTH_TEMPLATE_FROM_META`     | 409  | WhatsApp authentication templates come from WhatsApp Manager ("Sync templates")      |
 | `RATE_LIMITED`                | 429  | too many requests                                                                    |
 | `LOOKUP_BUDGET_EXCEEDED`      | 429  | monthly lookup budget used up                                                        |
 | `PROVIDER_ERROR`              | 502  | the provider rejected an admin action (template submit, sample upload, account test) |
@@ -433,4 +438,4 @@ Provider error codes in `errorCode` and timelines are prefixed: `META_131026`, `
 
 ## Webhooks (configured by the owner, not called by apps)
 
-`GET|POST /api/magic-messagegate/webhooks/:provider/:path`, where `:path` is a random id per account shown in the admin (Meta app-level URL: `/webhooks/meta/app`). Every POST must carry the provider signature (`X-Hub-Signature-256`, `X-Telegram-Bot-Api-Secret-Token`, seven.io `X-Signature`, `X-Twilio-Signature`); otherwise `401` without detail. Events are deduplicated (inbound messages by provider message id), and Meta retries for up to 36 hours. Telegram webhooks are registered for `message` and `callback_query` updates; run **Test** once on an existing Telegram account after updating to 1.1 so button presses arrive. seven.io webhooks are registered on **Test** as well (`dlr` and `sms_mo`, request method JSON, idempotent; needs a public https URL); the account DTO's `webhookRegistration` is `{ status: 'registered' | 'failed' | 'skipped' | 'removed', code, at, events, managed, conflict }` (`managed` = hooks MessageGate created, `conflict` = a non-JSON hook for the same URL exists), and `DELETE /magic-messagegate/accounts/:id/webhook` (admin, `accounts.manage`) deletes only the hooks MessageGate created.
+`GET|POST /api/magic-messagegate/webhooks/:provider/:path`, where `:path` is a random id per account shown in the admin (Meta app-level URL: `/webhooks/meta/app`). Every POST must carry the provider signature (`X-Hub-Signature-256`, `X-Telegram-Bot-Api-Secret-Token`, seven.io `X-Signature`, `X-Twilio-Signature`); otherwise `401` without detail. Events are deduplicated (inbound messages by provider message id), and Meta retries for up to 7 days, so `retention.receiptDays` is at least 7. Meta webhook bodies may be up to 3 MB (other providers: 512 KB), and signature-valid Meta POSTs do not count against `rateLimits.webhookPerMinute`. Subscribe the Meta app to `messages`, `message_template_status_update` and `user_preferences` (marketing stop and resume). Telegram webhooks are registered for `message` and `callback_query` updates; run **Test** once on an existing Telegram account after updating to 1.1 so button presses arrive. seven.io webhooks are registered on **Test** as well (`dlr` and `sms_mo`, request method JSON, idempotent; needs a public https URL); the account DTO's `webhookRegistration` is `{ status: 'registered' | 'failed' | 'skipped' | 'removed', code, at, events, managed, conflict }` (`managed` = hooks MessageGate created, `conflict` = a non-JSON hook for the same URL exists), and `DELETE /magic-messagegate/accounts/:id/webhook` (admin, `accounts.manage`) deletes only the hooks MessageGate created.

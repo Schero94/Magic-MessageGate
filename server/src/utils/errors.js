@@ -37,6 +37,15 @@ const CODES = Object.freeze({
   EMBEDDED_SIGNUP_DISABLED: { status: 409, message: 'Meta Embedded Signup is not configured on the server' },
   NUMBER_INACTIVE: { status: 409, message: 'The number is not assigned to a subscriber (HLR check)' },
   RCS_NOT_CAPABLE: { status: 409, message: 'The number cannot receive RCS messages' },
+  PHONE_REQUIRED: {
+    status: 409,
+    message: 'Authentication templates need the phone number; the contact is only known by its WhatsApp user ID',
+  },
+  MARKETING_STOPPED: { status: 409, message: 'The contact stopped WhatsApp marketing messages from this business' },
+  AUTH_TEMPLATE_FROM_META: {
+    status: 409,
+    message: 'WhatsApp authentication templates are created in WhatsApp Manager and imported with a template sync',
+  },
   ATTACHMENT_NOT_FOUND: { status: 404, message: 'The attachment file does not exist' },
   ATTACHMENT_TYPE_NOT_ALLOWED: { status: 400, message: 'This file type cannot be sent' },
   ATTACHMENT_TYPE_MISMATCH: { status: 400, message: 'The file content does not match its type or name' },

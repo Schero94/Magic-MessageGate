@@ -17,16 +17,47 @@ export function reasonText(t, code) {
     case 'TWILIO_20003':
       return t('reason.HTTP_401', 'The provider rejected the credentials. Check them and test again.');
     case 'META_131026':
-      return t('reason.META_131026', 'The number cannot receive WhatsApp messages (not on WhatsApp or an old app).');
+      return t(
+        'reason.META_131026',
+        'WhatsApp could not deliver to this number (not on WhatsApp, terms not accepted or an old app). MessageGate skips WhatsApp for 30 days or until the contact writes.'
+      );
     case 'META_131047':
       return t(
         'reason.META_131047',
         'More than 24 hours since the last message from the contact. Only templates can be sent.'
       );
     case 'META_131049':
-      return t('reason.META_131049', 'Meta held back this marketing message to protect the user experience.');
+      return t(
+        'reason.META_131049',
+        'Meta held back this marketing message to protect the user experience. MessageGate tries again after a few hours, before the message deadline.'
+      );
     case 'META_131050':
-      return t('reason.META_131050', 'The contact stopped marketing messages from this business.');
+      return t(
+        'reason.META_131050',
+        'The contact stopped marketing messages from this business. MessageGate sends no more marketing templates until the contact resumes them.'
+      );
+    case 'META_131048':
+      return t(
+        'reason.META_131048',
+        "Meta restricted sending from this number because of spam reports or low quality. Check the number's quality in WhatsApp Manager."
+      );
+    case 'META_131062':
+      return t(
+        'reason.META_131062',
+        "Meta cannot send this message to a WhatsApp user ID (BSUID). It needs the contact's phone number."
+      );
+    case 'META_130403':
+      return t(
+        'reason.META_130403',
+        'WhatsApp blocks messages between this business and the contact. MessageGate stops WhatsApp for the contact until the block is lifted.'
+      );
+    case 'META_131016':
+    case 'META_131057':
+    case 'META_133004':
+      return t(
+        'reason.META_UNAVAILABLE',
+        'WhatsApp is temporarily unavailable or the business account is in maintenance. MessageGate retries later.'
+      );
     case 'META_131056':
       return t('reason.META_131056', 'Too many messages to this contact in a short time.');
     case 'META_130429':
@@ -104,7 +135,6 @@ export function reasonText(t, code) {
       );
     case 'META_4':
     case 'META_80007':
-    case 'META_131048':
     case 'META_133016':
       return t(
         'reason.META_RATE_LIMIT',
@@ -248,6 +278,13 @@ export function reasonText(t, code) {
       return t('error.SUPPRESSED', 'The contact is blocked for this channel.');
     case 'NOT_LINKED':
       return t('error.NOT_LINKED', 'The contact has not linked Telegram yet.');
+    case 'PHONE_REQUIRED':
+      return t(
+        'error.PHONE_REQUIRED',
+        'Authentication templates need a phone number. This contact is only known by its WhatsApp user ID.'
+      );
+    case 'MARKETING_STOPPED':
+      return t('error.MARKETING_STOPPED', 'The contact stopped WhatsApp marketing messages from this business.');
     case 'WINDOW_CLOSED':
       return t(
         'error.WINDOW_CLOSED',

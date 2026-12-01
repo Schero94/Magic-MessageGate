@@ -17,6 +17,7 @@ const { actionId } = require('../permissions');
 const id = z.string().regex(/^[a-z0-9]{6,32}$/);
 const channel = z.enum(['whatsapp', 'rcs', 'telegram', 'sms']);
 const { checkUrl } = require('../utils/url-guard');
+const { DEFAULT_VERSION: META_DEFAULT_VERSION } = require('../adapters/meta');
 /** Inline display in the admin only for these types; everything else downloads. */
 const INLINE = new Set([
   'image/jpeg',
@@ -112,7 +113,7 @@ module.exports = ({ strapi }) => {
       enabled: Boolean(signup.appId && signup.configId && signup.appSecret),
       appId: signup.appId || null,
       configId: signup.configId || null,
-      graphVersion: c.ctx.config.providers.meta.graphVersion || 'v23.0',
+      graphVersion: c.ctx.config.providers.meta.graphVersion || META_DEFAULT_VERSION,
       webhookUrl: signup.verifyToken && c.ctx.publicUrl ? `${c.ctx.apiBase}/webhooks/meta/app` : null,
     };
   };

@@ -312,6 +312,11 @@ test('utils: provider credentials, send form, settings, messages, contacts, form
     s.validateSettings({ ...valid, retention: { messageDays: 0, receiptDays: 91 } })['retention.receiptDays'],
     'range'
   );
+  // Meta retries webhooks for up to 7 days: fewer receipt days are refused.
+  assert.equal(
+    s.validateSettings({ ...valid, retention: { messageDays: 90, receiptDays: 6 } })['retention.receiptDays'],
+    'range'
+  );
   assert.equal(
     s.validateSettings({ ...valid, lookup: { ...valid.lookup, enabled: true } })['lookup.accountId'],
     'required'
@@ -368,6 +373,7 @@ test('reasons: every provider error code MessageGate classifies has a plain-lang
   const codes = [
     ...[1, 2, 3, 4, 10, 100, 190, 200, 80007, 130429, 131000, 131005, 131008, 131009, 131026, 131030, 131031]
       .concat([131042, 131047, 131048, 131049, 131050, 131053, 131056, 132000, 132001, 132015, 132016, 133010, 133016])
+      .concat([130403, 131016, 131057, 131062, 133004])
       .map((c) => `META_${c}`),
     ...[20003, 20429, 21211, 21212, 21408, 21606, 21610, 21611, 21612, 21614, 30003, 30004, 30005, 30006, 30007]
       .concat([30008, 30034, 63035, 63036])
@@ -377,6 +383,8 @@ test('reasons: every provider error code MessageGate classifies has a plain-lang
       .concat(['SEVEN_AUTH', 'SEVEN_900', 'SEVEN_NOTDELIVERED', 'SEVEN_EXPIRED', 'SEVEN_REJECTED', 'SEVEN_FAILED']),
     'META_HELD_FOR_QUALITY_ASSESSMENT',
     'META_PAUSED',
+    'PHONE_REQUIRED',
+    'MARKETING_STOPPED',
     'PUBLIC_URL_MISSING',
     'PUBLIC_URL_NOT_PUBLIC',
     'WEBHOOK_BUSY',

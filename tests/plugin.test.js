@@ -7,7 +7,7 @@ const http = require('node:http');
 
 const plugin = require('../server/src');
 const { ACTIONS } = require('../server/src/permissions');
-const { createRawBodyMiddleware, PRIVATE_TYPE } = require('../server/src/utils/raw-body');
+const { createRawBodyMiddleware, PRIVATE_TYPE, META_LIMIT_BYTES } = require('../server/src/utils/raw-body');
 const { startFakeProviders } = require('./helpers/fake-providers');
 const { fakeStrapi, makeCtx } = require('./helpers/strapi');
 const { CREDS, PHONE } = require('./helpers/core');
@@ -100,11 +100,19 @@ test('raw-body middleware keeps the exact bytes and hides the body from the JSON
     });
     assert.equal(r.status, 200);
     assert.deepEqual(seen[0], { raw: body, type: PRIVATE_TYPE, original: 'application/json' });
-    r = await fetch(`${url}/api/magic-messagegate/webhooks/meta/x`, { method: 'POST', body: 'x'.repeat(65) });
-    assert.equal(r.status, 413);
+    r = await fetch(`${url}/api/magic-messagegate/webhooks/telegram/x`, { method: 'POST', body: 'x'.repeat(65) });
+    assert.equal(r.status, 413, 'other providers keep the configured limit');
+    // M2: Meta sends payloads of up to 3 MB; its path gets 4 MiB.
+    r = await fetch(`${url}/api/magic-messagegate/webhooks/meta/x`, { method: 'POST', body: 'x'.repeat(3_000_001) });
+    assert.equal(r.status, 200, 'a 3 MB Meta webhook is accepted');
+    r = await fetch(`${url}/api/magic-messagegate/webhooks/meta/x`, {
+      method: 'POST',
+      body: 'x'.repeat(META_LIMIT_BYTES + 1),
+    });
+    assert.equal(r.status, 413, 'Meta bodies above 4 MiB are refused');
     r = await fetch(`${url}/api/other`, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
-    assert.equal(seen[1].raw, undefined, 'other paths are untouched');
-    assert.equal(seen[1].type, 'application/json');
+    assert.equal(seen[2].raw, undefined, 'other paths are untouched');
+    assert.equal(seen[2].type, 'application/json');
   } finally {
     await new Promise((r) => server.close(r));
   }

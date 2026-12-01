@@ -247,6 +247,20 @@ function render(template, input, options = {}) {
     }
     const bodyNames = placeholders(c.body, format);
     if (bodyNames.length) components.push({ type: 'body', parameters: bodyNames.map(param) });
+    if (c.otp && bodyNames.length) {
+      // Authentication template (imported from Meta): the one-time password
+      // goes into the body and into the OTP button, which Meta stores as a
+      // URL button at index 0. Codes have at most 15 characters.
+      // https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/copy-code-button-authentication-templates
+      const code = whatsappParam(values[bodyNames[0]] ?? '');
+      if (code.length > 15) {
+        const error = new Error('INVALID_VARIABLE');
+        error.code = 'INVALID_VARIABLE';
+        error.details = { field: bodyNames[0], reason: 'too_long' };
+        throw error;
+      }
+      components.push({ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: code }] });
+    }
     (c.buttons || []).forEach((button, index) => {
       if (button.type === 'URL') {
         const names = placeholders(button.url, format);

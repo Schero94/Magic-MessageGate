@@ -61,12 +61,45 @@ const { fetchLimited, onHost } = require('../utils/download');
 const MEDIA_HOSTS = [/(^|\.)fbsbx\.com$/, /(^|\.)fbcdn\.net$/, /(^|\.)whatsapp\.net$/, /(^|\.)facebook\.com$/];
 
 const DEFAULT_BASE = 'https://graph.facebook.com';
-const DEFAULT_VERSION = 'v23.0';
+/**
+ * Graph API version (https://developers.facebook.com/docs/graph-api/changelog/versions,
+ * read 2026-12-01): v26.0 released 2026-07-29, newest, no end date yet
+ * (v25.0 until 2028-07-29, v23.0 until 2027-10-08). Changes since v23 that
+ * touch MessageGate (WhatsApp changelog): from v24.0 status webhooks carry
+ * no `conversation` object (MessageGate never read it) and an invalid
+ * template list cursor answers 131059. Meta's official OpenAPI is still
+ * v23.0; the contract tests keep that spec (docs/contract-tests.md).
+ */
+const DEFAULT_VERSION = 'v26.0';
 
-/** Meta error codes that mean "throttled, nothing was sent, try later". */
-const TRANSIENT_CODES = new Set([4, 80007, 130429, 131048, 131056, 133016]);
-/** Error codes that point at the account configuration (token, number). */
-const ACCOUNT_CODES = new Set([0, 3, 10, 190, 200, 131005, 131030, 131031, 131042, 133010]);
+/**
+ * Meta error codes that mean "throttled or temporarily unavailable, nothing
+ * was sent, try later" (error-codes reference, read 2026-12-01):
+ * 131016 service temporarily unavailable, 131057 business account in
+ * maintenance mode, 133004 server temporarily unavailable.
+ */
+const TRANSIENT_CODES = new Set([4, 80007, 130429, 131016, 131056, 131057, 133004, 133016]);
+/**
+ * Error codes that point at the account (token, number, quality). 131048:
+ * sending from this number is restricted because of spam reports or low
+ * quality; a retry does not help, the owner has to check WhatsApp Manager.
+ */
+const ACCOUNT_CODES = new Set([0, 3, 10, 190, 200, 131005, 131030, 131031, 131042, 131048, 133010]);
+/**
+ * 131049: Meta held back a marketing message "to maintain healthy ecosystem
+ * engagement"; Meta advises sending it later. MessageGate retries once the
+ * delay is over, inside the message deadline (notAfter), else it fails
+ * with META_131049.
+ */
+const MARKETING_HELD_CODE = 131049;
+const MARKETING_RETRY_MS = 6 * 3_600_000;
+
+/**
+ * Business-scoped user ID (BSUID): `CC.` plus up to 128 alphanumeric
+ * characters, `CC.ENT.` for parent BSUIDs. Sent in `recipient` instead of
+ * `to`: https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids
+ */
+const BSUID_RE = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
 
 /**
  * `message_status` values of the send answer that mean "Meta holds the
@@ -78,7 +111,11 @@ const HELD_STATUS = Object.freeze({
   paused: 'META_PAUSED',
 });
 
-/** Template status values documented by Meta. */
+/**
+ * Template statuses MessageGate stores. FLAGGED ("received negative
+ * feedback and is at risk of being disabled") can still be sent.
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update
+ */
 const TEMPLATE_STATUSES = Object.freeze([
   'APPROVED',
   'IN_APPEAL',
@@ -90,7 +127,19 @@ const TEMPLATE_STATUSES = Object.freeze([
   'PAUSED',
   'LIMIT_EXCEEDED',
   'ARCHIVED',
+  'FLAGGED',
 ]);
+
+/** Statuses a template can be sent with. */
+const SENDABLE_TEMPLATE_STATUSES = Object.freeze(['APPROVED', 'FLAGGED']);
+
+/**
+ * Webhook events that are not a status of their own: REINSTATED (no longer
+ * flagged or disabled), UNARCHIVED ("restored to its previous status") and
+ * LOCKED (can no longer be edited). MessageGate re-reads the template from
+ * Meta for them, so it does not keep a stale PAUSED, DISABLED or ARCHIVED.
+ */
+const TEMPLATE_REFRESH_EVENTS = Object.freeze(['REINSTATED', 'UNARCHIVED', 'LOCKED']);
 
 /**
  * @param {object} config - Decrypted account config.
@@ -122,6 +171,9 @@ function classify(res) {
     if (TRANSIENT_CODES.has(metaCode)) {
       return { outcome: 'transient', code, retryAfterMs: res.retryAfterMs, accountProblem: false };
     }
+    if (metaCode === MARKETING_HELD_CODE) {
+      return { outcome: 'transient', code, retryAfterMs: MARKETING_RETRY_MS, accountProblem: false };
+    }
     if (metaCode === 1 || metaCode === 2 || metaCode === 131000) {
       return { outcome: 'ambiguous', code, retryAfterMs: null, accountProblem: false };
     }
@@ -133,11 +185,26 @@ function classify(res) {
 /**
  * Builds the Graph API body for a rendered payload.
  *
- * @param {string} to - E.164 number.
+ * @param {string} to - E.164 number, or a BSUID for users known only by it
+ *   (sent as `recipient`; Meta: "to" takes precedence when both are sent).
  * @param {object} payload - `{ kind: 'template', name, language, components }` or `{ kind: 'text', text }`.
  * @returns {object}
  */
 function buildBody(to, payload) {
+  const body = buildMessage(to, payload);
+  if (BSUID_RE.test(String(to))) {
+    delete body.to;
+    body.recipient = to;
+  }
+  return body;
+}
+
+/**
+ * @param {string} to
+ * @param {object} payload
+ * @returns {object}
+ */
+function buildMessage(to, payload) {
   if (payload.kind === 'media') {
     const media = { link: payload.link };
     if (payload.caption) media.caption = payload.caption;
@@ -191,8 +258,14 @@ function buildBody(to, payload) {
 module.exports = {
   channel: 'whatsapp',
   provider: 'meta',
+  DEFAULT_VERSION,
   TEMPLATE_STATUSES,
+  SENDABLE_TEMPLATE_STATUSES,
+  TEMPLATE_REFRESH_EVENTS,
   HELD_STATUS,
+  BSUID_RE,
+  buildBody,
+  classify,
 
   /**
    * Sends one message.
@@ -265,7 +338,9 @@ module.exports = {
           id: String(t.id),
           name: String(t.name),
           language: String(t.language),
-          status: TEMPLATE_STATUSES.includes(t.status) ? t.status : 'PENDING',
+          // An unknown status stays unknown (null): mapping it to PENDING
+          // hid states such as a new one Meta adds later.
+          status: TEMPLATE_STATUSES.includes(t.status) ? t.status : null,
           category: String(t.category || 'UTILITY'),
           components: Array.isArray(t.components) ? t.components : [],
         });
@@ -275,6 +350,41 @@ module.exports = {
       url = typeof next === 'string' && next.startsWith(`${base}/`) ? next : null;
     }
     return items;
+  },
+
+  /**
+   * Reads one template by its id (after REINSTATED, UNARCHIVED or LOCKED).
+   * GET /{version}/{template-id}?fields=… (Graph API node
+   * WhatsAppBusinessAccountMessageTemplate; not in Meta's v23 OpenAPI).
+   *
+   * @param {{config: object, id: string, settings?: object, fetchImpl?: Function}} input
+   * @returns {Promise<{ok: boolean, template: {id: string, name: string, language: string, status: string|null, category: string}|null, code: string|null}>}
+   */
+  async getTemplate({ config, id, settings, fetchImpl }) {
+    if (!/^\d{1,40}$/.test(String(id || ''))) return { ok: false, template: null, code: 'TEMPLATE_ID_INVALID' };
+    const { base, version, headers } = endpoint(config, settings);
+    const res = await request({
+      url: `${base}/${version}/${id}?fields=id,name,language,status,category`,
+      method: 'GET',
+      headers,
+      timeoutMs: 15_000,
+      fetchImpl,
+    });
+    if (res.outcome !== 'accepted' || !res.json?.id) {
+      return { ok: false, template: null, code: res.outcome === 'accepted' ? 'NO_TEMPLATE' : classify(res).code };
+    }
+    const t = res.json;
+    return {
+      ok: true,
+      code: null,
+      template: {
+        id: String(t.id),
+        name: String(t.name || ''),
+        language: String(t.language || ''),
+        status: TEMPLATE_STATUSES.includes(t.status) ? t.status : null,
+        category: String(t.category || 'UTILITY'),
+      },
+    };
   },
 
   /**
@@ -385,20 +495,22 @@ module.exports = {
   },
 
   /*
-   * Embedded Signup (read 2026-11-11):
-   * - https://developers.facebook.com/docs/whatsapp/embedded-signup/implementation
-   * - https://developers.facebook.com/docs/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider
+   * Embedded Signup (read 2026-11-11, re-read 2026-12-01):
+   * - https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation
+   * - https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider
    *   1. GET /oauth/access_token?client_id&client_secret&code -> business token
    *   2. POST /<WABA_ID>/subscribed_apps (Bearer business token)
    *   3. POST /<PHONE_NUMBER_ID>/register {messaging_product, pin} (new numbers only)
-   * - https://developers.facebook.com/docs/whatsapp/embedded-signup/custom-flows/onboarding-business-app-users
+   * - https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md
    *   Business App numbers (Coexistence) skip register and start the one-time
    *   contacts and history syncs: POST /<PHONE_NUMBER_ID>/smb_app_data
    *   {messaging_product, sync_type: smb_app_state_sync | history}, within 24 hours.
+   *   Webhook fields for them: account_update, history, smb_app_state_sync,
+   *   smb_message_echoes; throughput is fixed at 20 messages per second.
    */
 
   /**
-   * Exchanges the Embedded Signup code (valid for 30 seconds) for a business token.
+   * Exchanges the Embedded Signup code (valid for 5 minutes) for a business token.
    *
    * @param {{appId: string, appSecret: string, code: string, settings?: object, fetchImpl?: Function}} input
    * @returns {Promise<{ok: boolean, accessToken: string|null, code: string|null}>}
