@@ -19,6 +19,8 @@ const { newId, parseJson } = require('./context');
 
 const KEY = /^[a-z][a-z0-9_]{0,119}$/;
 const LANGUAGE = /^[a-z]{2,3}(_[A-Z]{2})?$/;
+const TEMPLATE_KEY = KEY;
+const TEMPLATE_LANGUAGE = LANGUAGE;
 
 const variableDef = z
   .object({
@@ -66,8 +68,59 @@ const whatsappContent = z
       )
       .max(10)
       .optional(),
+    // Authentication templates imported from Meta: the OTP button type. Meta
+    // presets their text, so they are not built in the editor.
+    otp: z
+      .object({ type: z.enum(['COPY_CODE', 'ONE_TAP', 'ZERO_TAP']) })
+      .strict()
+      .optional(),
   })
   .strict();
+
+/**
+ * WhatsApp AUTHENTICATION templates have Meta's preset body (only the
+ * security recommendation can be switched), a footer with the code
+ * expiry and one OTP button (copy code, one-tap or zero-tap; one-tap and
+ * zero-tap need the Android app's package name and signature hash):
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/authentication-templates/authentication-templates
+ * MessageGate does not build them in its editor (a free body is rejected
+ * by Meta, and wrong app signatures break autofill); they are created in
+ * WhatsApp Manager and imported by "Sync templates".
+ *
+ * @param {object} data
+ * @returns {boolean}
+ */
+const isWhatsappAuth = (data) => data.channel === 'whatsapp' && data.category === 'AUTHENTICATION';
+
+/**
+ * Local content of an authentication template from Meta's template list.
+ * Meta returns the OTP button as `type: OTP` with `otp_type`, or (after
+ * creation) as a URL button whose link carries `otp_type`.
+ *
+ * @param {Array<object>} components
+ * @returns {object|null} WhatsApp content, or null when it does not fit.
+ */
+function authContentFrom(components) {
+  const find = (type) => components.find((c) => String(c?.type || '').toUpperCase() === type);
+  const body = find('BODY');
+  const footer = find('FOOTER');
+  const button = (find('BUTTONS')?.buttons || [])[0] || {};
+  let otpType = String(button.otp_type || '').toUpperCase();
+  if (!otpType && typeof button.url === 'string') {
+    try {
+      otpType = String(new URL(button.url).searchParams.get('otp_type') || '').toUpperCase();
+    } catch {
+      otpType = '';
+    }
+  }
+  const content = {
+    body: String(body?.text || ''),
+    ...(footer?.text ? { footer: String(footer.text).slice(0, 60) } : {}),
+    ...(['COPY_CODE', 'ONE_TAP', 'ZERO_TAP'].includes(otpType) ? { otp: { type: otpType } } : {}),
+  };
+  const parsed = whatsappContent.safeParse(content);
+  return parsed.success && engine.placeholders(parsed.data.body, 'positional').length === 1 ? parsed.data : null;
+}
 
 const textContent = (max) => z.object({ text: z.string().trim().min(1).max(max) }).strict();
 
@@ -258,6 +311,48 @@ function createTemplates(ctx, deps) {
     return { content: content.data, variables };
   }
 
+  /**
+   * Stores an authentication template that exists in Meta but not locally.
+   *
+   * @param {{id: string, name: string, language: string, status: string|null, components: Array<object>}} t
+   * @param {object} account - Meta account row.
+   * @returns {Promise<boolean>} Whether a template was created.
+   */
+  async function importAuth(t, account) {
+    const exists = await ctx
+      .knex(T.templates)
+      .where({ channel: 'whatsapp', key: t.name, language: t.language })
+      .first();
+    if (exists) return false;
+    const content = authContentFrom(t.components);
+    if (!content) return false;
+    const [code] = engine.placeholders(content.body, 'positional');
+    const now = ctx.now();
+    try {
+      await ctx.knex(T.templates).insert({
+        document_id: newId(),
+        key: t.name,
+        channel: 'whatsapp',
+        language: t.language,
+        name: t.name.slice(0, 160),
+        category: 'AUTHENTICATION',
+        parameter_format: 'positional',
+        content: JSON.stringify(content),
+        variables: JSON.stringify([variableDef.parse({ name: code, label: 'Code', maxLength: 15 })]),
+        account_id: account.id,
+        provider_template_id: t.id,
+        approval_status: t.status || 'PENDING',
+        version: 1,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
+      return true;
+    } catch {
+      return false; // a parallel sync imported it
+    }
+  }
+
   const api = {
     toDto,
 
@@ -319,6 +414,7 @@ function createTemplates(ctx, deps) {
         });
       }
       const data = parsed.data;
+      if (isWhatsappAuth(data)) throw new MessageGateError('AUTH_TEMPLATE_FROM_META', undefined, { field: 'category' });
       const { content, variables } = normalise(data);
       const now = ctx.now();
       const row = {
@@ -375,6 +471,15 @@ function createTemplates(ctx, deps) {
         throw new MessageGateError('CONFIG_INVALID', undefined, {
           field: String(parsed.error.issues[0].path[0] ?? ''),
         });
+      }
+      // Authentication templates come from Meta: only name and active state change.
+      if (
+        (isWhatsappAuth(parsed.data) || isWhatsappAuth(current)) &&
+        (parsed.data.category !== current.category ||
+          JSON.stringify(parsed.data.content) !== JSON.stringify(current.content) ||
+          parsed.data.parameterFormat !== current.parameterFormat)
+      ) {
+        throw new MessageGateError('AUTH_TEMPLATE_FROM_META', undefined, { field: 'category' });
       }
       const normalised = normalise(parsed.data);
       const { variables } = normalised;
@@ -555,6 +660,7 @@ function createTemplates(ctx, deps) {
       const account = await deps.accounts.getRow(accountDocumentId);
       if (!account || account.provider !== 'meta') throw new MessageGateError('NO_ACCOUNT');
       const dto = toDto(row);
+      if (isWhatsappAuth(dto)) throw new MessageGateError('AUTH_TEMPLATE_FROM_META', undefined, { field: 'category' });
       const sample = (name) => dto.variables.find((v) => v.name === name)?.example || 'Sample';
       const format = dto.parameterFormat;
       const examples = (text) => engine.placeholders(text, format);
@@ -670,9 +776,11 @@ function createTemplates(ctx, deps) {
 
     /**
      * Pulls every template of a Meta account and updates statuses.
+     * AUTHENTICATION templates that exist only in Meta are imported (they
+     * cannot be built in the editor, see isWhatsappAuth).
      *
      * @param {string} accountDocumentId
-     * @returns {Promise<{updated: number, unknown: number}>}
+     * @returns {Promise<{updated: number, unknown: number, imported: number}>}
      */
     async syncFromMeta(accountDocumentId) {
       const account = await deps.accounts.getRow(accountDocumentId);
@@ -684,12 +792,19 @@ function createTemplates(ctx, deps) {
       });
       let updated = 0;
       let unknown = 0;
+      let imported = 0;
       for (const t of remote) {
+        if (t.category === 'AUTHENTICATION' && TEMPLATE_KEY.test(t.name) && TEMPLATE_LANGUAGE.test(t.language)) {
+          if (await importAuth(t, account)) {
+            imported += 1;
+            continue;
+          }
+        }
         if (await api.applyProviderStatus({ name: t.name, language: t.language, status: t.status, id: t.id }))
           updated += 1;
         else unknown += 1;
       }
-      return { updated, unknown };
+      return { updated, unknown, imported };
     },
   };
   return api;

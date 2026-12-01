@@ -46,6 +46,30 @@ function loadSdk({ appId, graphVersion }) {
 }
 
 /**
+ * Embedded Signup version. v2 and v3 reached their end of life on
+ * 2026-10-15; v5 (released 2026-10-20) turns WhatsApp Business App
+ * onboarding (coexistence) on by default, so neither `featureType` nor
+ * `sessionInfoVersion` is sent (the session info object is fixed in v5).
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5
+ */
+export const SIGNUP_EXTRAS = Object.freeze({ version: 'v5' });
+
+/**
+ * WhatsApp Business Account (messaging account) id of a session info
+ * message. v5 replaces `waba_id` with the array `messaging_account_ids`
+ * ("existing WABA IDs are messaging account IDs"); v4 sends `waba_id`.
+ *
+ * @param {object} data - Session info `data`.
+ * @returns {string} The id, or '' when missing.
+ */
+export function wabaIdOf(data) {
+  if (data?.waba_id) return String(data.waba_id);
+  const ids = Array.isArray(data?.messaging_account_ids) ? data.messaging_account_ids : [];
+  return ids.length ? String(ids[0]) : '';
+}
+
+/**
  * Parses a postMessage from Meta's Embedded Signup popup.
  *
  * @param {MessageEvent} event - Window message.
@@ -81,8 +105,8 @@ export function parseSignupMessage(event) {
  *
  * @param {{appId: string | null, configId: string | null, graphVersion: string, enabled: boolean}} config - Public config.
  * @returns {{status: 'idle' | 'loading' | 'ready' | 'blocked', launch: () => Promise<{code: string, event: string, wabaId: string, phoneNumberId: string, businessId?: string}>}} API.
- * @see https://developers.facebook.com/docs/whatsapp/embedded-signup/implementation
- * @see https://developers.facebook.com/docs/whatsapp/embedded-signup/custom-flows/onboarding-business-app-users
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation
+ * @see https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md
  */
 export function useEmbeddedSignup(config) {
   const [status, setStatus] = useState(config?.enabled ? 'loading' : 'idle');
@@ -117,7 +141,7 @@ export function useEmbeddedSignup(config) {
             finish(resolve, {
               code,
               event: session.event,
-              wabaId: String(session.data.waba_id || ''),
+              wabaId: wabaIdOf(session.data),
               phoneNumberId: String(session.data.phone_number_id || ''),
               businessId: session.data.business_id ? String(session.data.business_id) : undefined,
             });
@@ -149,7 +173,7 @@ export function useEmbeddedSignup(config) {
             config_id: configId,
             response_type: 'code',
             override_default_response_type: true,
-            extras: { setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' },
+            extras: { ...SIGNUP_EXTRAS },
           }
         );
       }),

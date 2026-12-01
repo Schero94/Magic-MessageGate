@@ -124,7 +124,10 @@ export const TemplateEditorPage = () => {
     .map((a) => ({ ...a, name: `${a.name} · ${channels[a.channel] || a.channel}` }));
   const dirty =
     draft && saved && JSON.stringify(templatePayload(draft, true)) !== JSON.stringify(templatePayload(saved, true));
-  const readOnly = !rbac.templates.manage;
+  // WhatsApp authentication templates are created in WhatsApp Manager and
+  // imported by "Sync templates" (Meta presets their text): read-only here.
+  const authFromMeta = draft?.channel === 'whatsapp' && saved?.category === 'AUTHENTICATION';
+  const readOnly = !rbac.templates.manage || authFromMeta;
 
   const messages = {
     required: t('form.required', 'This field is required.'),
@@ -279,7 +282,7 @@ export const TemplateEditorPage = () => {
   };
 
   let secondaryAction = null;
-  if (!isNew && isWa && rbac.templates.submit && metaAccounts.length)
+  if (!isNew && isWa && !authFromMeta && rbac.templates.submit && metaAccounts.length)
     secondaryAction = (
       <SubmitAction
         accounts={metaAccounts}
@@ -340,6 +343,14 @@ export const TemplateEditorPage = () => {
       />
       <Layouts.Content>
         <Flex direction="column" alignItems="stretch" gap={6}>
+          {authFromMeta ? (
+            <Notice title={t('editor.auth.title', 'Authentication template from Meta')}>
+              {t(
+                'editor.auth.body',
+                'Meta presets the text of authentication templates. Create and change them in WhatsApp Manager, then run "Sync templates" on the WhatsApp account. Send the code as the template variable.'
+              )}
+            </Notice>
+          ) : null}
           {approved ? (
             <Flex gap={3} alignItems="center" wrap="wrap">
               <ApprovalBadge status={saved.approvalStatus} />
@@ -475,7 +486,10 @@ export const TemplateEditorPage = () => {
                         <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
                           <Field.Root
                             name="category"
-                            hint={t('editor.category.hint', 'Utility: updates the contact expects. Marketing: offers.')}
+                            hint={t(
+                              'editor.category.hint',
+                              'Utility: updates the contact expects. Marketing: offers. Authentication templates come from WhatsApp Manager through "Sync templates".'
+                            )}
                           >
                             <Field.Label>{t('editor.category', 'Category')}</Field.Label>
                             <SingleSelect
@@ -483,7 +497,7 @@ export const TemplateEditorPage = () => {
                               disabled={readOnly}
                               onChange={(value) => update({ category: value })}
                             >
-                              {CATEGORIES.map((cat) => (
+                              {CATEGORIES.filter((cat) => cat !== 'AUTHENTICATION' || authFromMeta).map((cat) => (
                                 <SingleSelectOption key={cat} value={cat}>
                                   {
                                     {

@@ -176,9 +176,15 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
       const result = await act(() => api.post(`/accounts/${account.id}/sync-templates`));
       toggleNotification({
         type: 'success',
-        message: t('accounts.sync.done', '{updated} template statuses updated from Meta.', {
-          updated: result?.updated ?? 0,
-        }),
+        message: result?.imported
+          ? t(
+              'accounts.sync.doneImported',
+              '{updated} template statuses updated from Meta, {imported} authentication templates imported.',
+              { updated: result?.updated ?? 0, imported: result.imported }
+            )
+          : t('accounts.sync.done', '{updated} template statuses updated from Meta.', {
+              updated: result?.updated ?? 0,
+            }),
       });
     } catch {
       // notified by useAction

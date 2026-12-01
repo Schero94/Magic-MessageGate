@@ -83,7 +83,7 @@ test('meta: template send request shape, bearer token and wamid', async () => {
   assert.equal(res.outcome, 'accepted');
   assert.match(res.providerMessageId, /^wamid\./);
   const [req] = fake.of('meta.send');
-  assert.equal(req.url, '/meta/v23.0/1234567890/messages');
+  assert.equal(req.url, '/meta/v26.0/1234567890/messages');
   assert.equal(req.headers.authorization, `Bearer ${CREDS.meta.accessToken}`);
   assert.deepEqual(req.json, {
     messaging_product: 'whatsapp',
@@ -142,7 +142,7 @@ test('meta: free-form text, testConnection, template listing and submit', async 
     status: 200,
     json: {
       data: [{ id: '1', name: 'a', language: 'de', status: 'APPROVED', category: 'UTILITY', components: [] }],
-      paging: { next: `${fake.url}/meta/v23.0/9876543210/message_templates?after=x` },
+      paging: { next: `${fake.url}/meta/v26.0/9876543210/message_templates?after=x` },
     },
   });
   fake.queue('meta.templates', {
@@ -487,12 +487,15 @@ test('twilio: 21610 (recipient replied STOP) is a permanent opt-out', async () =
 
 test('meta: the pinned Graph API version stays supported for at least 90 more days', () => {
   // https://developers.facebook.com/docs/graph-api/changelog/versions (read
-  // 2026-11-20): v23.0 released 2025-05-29, available until 2027-10-08. The
-  // official WhatsApp OpenAPI (github.com/facebook/openapi) describes v23.0.
+  // 2026-12-01): v26.0 released 2026-07-29, end of support not announced yet
+  // (null); v25.0 until 2028-07-29; v23.0 until 2027-10-08. The official
+  // WhatsApp OpenAPI (github.com/facebook/openapi) still describes v23.0.
   // This test fails 90 days before the end so the default can be moved in time.
-  const EXPIRES = { 'v23.0': '2027-10-08' };
+  const EXPIRES = { 'v23.0': '2027-10-08', 'v25.0': '2028-07-29', 'v26.0': null };
   const source = require('node:fs').readFileSync(require.resolve('../server/src/adapters/meta'), 'utf8');
   const version = /const DEFAULT_VERSION = '(v\d+\.\d)'/.exec(source)?.[1];
-  assert.ok(EXPIRES[version], `add the end of support of ${version} to this test`);
-  assert.ok(Date.parse(EXPIRES[version]) - Date.now() > 90 * 86_400_000, `${version} ends on ${EXPIRES[version]}`);
+  assert.ok(version in EXPIRES, `add the end of support of ${version} to this test`);
+  assert.equal(version, 'v26.0', 'M10: the default moved off v23.0 to a newer supported version');
+  if (EXPIRES[version] !== null)
+    assert.ok(Date.parse(EXPIRES[version]) - Date.now() > 90 * 86_400_000, `${version} ends on ${EXPIRES[version]}`);
 });

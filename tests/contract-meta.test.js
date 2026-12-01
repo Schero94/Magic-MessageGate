@@ -104,7 +104,7 @@ test('meta contract: every message body MessageGate sends is a valid Message', a
     const [req] = io.requests;
     assert.equal(req.method, 'POST');
     assert.equal(req.url.origin, 'https://graph.facebook.com');
-    assert.equal(req.url.pathname, `/v23.0/${config.phoneNumberId}/messages`);
+    assert.equal(req.url.pathname, `/${meta.DEFAULT_VERSION}/${config.phoneNumberId}/messages`);
     assert.equal(req.headers.authorization, `Bearer ${config.accessToken}`);
     ok(validate(spec, schema, req.json), `${name} body`);
     assert.equal(res.outcome, 'accepted', name);
@@ -299,7 +299,7 @@ test('meta contract: media download follows the documented two-step flow', async
   });
   assert.equal(res.ok, true);
   assert.equal(res.mime, example.mime_type);
-  assert.equal(io.requests[0].url.pathname, '/v23.0/2621233374848975');
+  assert.equal(io.requests[0].url.pathname, `/${meta.DEFAULT_VERSION}/2621233374848975`);
   assert.equal(io.requests[1].headers.authorization, `Bearer ${config.accessToken}`);
 });
 

@@ -61,7 +61,16 @@ const { fetchLimited, onHost } = require('../utils/download');
 const MEDIA_HOSTS = [/(^|\.)fbsbx\.com$/, /(^|\.)fbcdn\.net$/, /(^|\.)whatsapp\.net$/, /(^|\.)facebook\.com$/];
 
 const DEFAULT_BASE = 'https://graph.facebook.com';
-const DEFAULT_VERSION = 'v23.0';
+/**
+ * Graph API version (https://developers.facebook.com/docs/graph-api/changelog/versions,
+ * read 2026-12-01): v26.0 released 2026-07-29, newest, no end date yet
+ * (v25.0 until 2028-07-29, v23.0 until 2027-10-08). Changes since v23 that
+ * touch MessageGate (WhatsApp changelog): from v24.0 status webhooks carry
+ * no `conversation` object (MessageGate never read it) and an invalid
+ * template list cursor answers 131059. Meta's official OpenAPI is still
+ * v23.0; the contract tests keep that spec (docs/contract-tests.md).
+ */
+const DEFAULT_VERSION = 'v26.0';
 
 /** Meta error codes that mean "throttled, nothing was sent, try later". */
 const TRANSIENT_CODES = new Set([4, 80007, 130429, 131048, 131056, 133016]);
@@ -191,6 +200,7 @@ function buildBody(to, payload) {
 module.exports = {
   channel: 'whatsapp',
   provider: 'meta',
+  DEFAULT_VERSION,
   TEMPLATE_STATUSES,
   HELD_STATUS,
 
@@ -385,20 +395,22 @@ module.exports = {
   },
 
   /*
-   * Embedded Signup (read 2026-11-11):
-   * - https://developers.facebook.com/docs/whatsapp/embedded-signup/implementation
-   * - https://developers.facebook.com/docs/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider
+   * Embedded Signup (read 2026-11-11, re-read 2026-12-01):
+   * - https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation
+   * - https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider
    *   1. GET /oauth/access_token?client_id&client_secret&code -> business token
    *   2. POST /<WABA_ID>/subscribed_apps (Bearer business token)
    *   3. POST /<PHONE_NUMBER_ID>/register {messaging_product, pin} (new numbers only)
-   * - https://developers.facebook.com/docs/whatsapp/embedded-signup/custom-flows/onboarding-business-app-users
+   * - https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md
    *   Business App numbers (Coexistence) skip register and start the one-time
    *   contacts and history syncs: POST /<PHONE_NUMBER_ID>/smb_app_data
    *   {messaging_product, sync_type: smb_app_state_sync | history}, within 24 hours.
+   *   Webhook fields for them: account_update, history, smb_app_state_sync,
+   *   smb_message_echoes; throughput is fixed at 20 messages per second.
    */
 
   /**
-   * Exchanges the Embedded Signup code (valid for 30 seconds) for a business token.
+   * Exchanges the Embedded Signup code (valid for 5 minutes) for a business token.
    *
    * @param {{appId: string, appSecret: string, code: string, settings?: object, fetchImpl?: Function}} input
    * @returns {Promise<{ok: boolean, accessToken: string|null, code: string|null}>}
