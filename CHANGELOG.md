@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.2](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.1...messagegate-v1.4.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* Twilio signature validation, seven.io DLR times and Telegram pacing ([#36](https://github.com/Schero94/Magic-MessageGate/issues/36)) ([1d08f6a](https://github.com/Schero94/Magic-MessageGate/commit/1d08f6a9295274c525eedb4a0a3f793bd54027c0))
+
 
 Release type: patch (`fix:`). No breaking change.
 
