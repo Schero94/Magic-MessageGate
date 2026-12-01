@@ -22,6 +22,7 @@ import { ArrowClockwise, Eye, Message, PaperPlane, Search } from '@strapi/icons'
 import { Pagination, useQueryParams } from '@strapi/strapi/admin';
 
 import { RelativeTime } from '../../components/ui/RelativeTime';
+import { ContactName } from '../../components/ui/ContactName';
 import { SectionFrame } from '../../components/ui/SectionFrame';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
 import { MessageStatusBadge } from '../../components/ui/StatusBadge';
@@ -248,9 +249,7 @@ export const MessagesPage = () => {
                   style={{ cursor: 'pointer' }}
                 >
                   <Td>
-                    <Typography textColor="neutral800" fontWeight="semiBold">
-                      {m.recipient?.phoneMasked || m.recipient?.waHandle || t('messages.erased', 'Erased contact')}
-                    </Typography>
+                    <ContactName contact={m.recipient} fallback={t('messages.erased', 'Erased contact')} />
                   </Td>
                   <Td>
                     <Typography textColor="neutral800">

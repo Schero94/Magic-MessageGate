@@ -21,6 +21,7 @@ Release type: patch (`fix:`). No breaking change.
 * seven.io SMS carry `ttl` (validity in minutes) when the message deadline is shorter than seven.io's 48-hour default, so the network drops an SMS that could not be delivered in time.
 * Telegram is paced as the Bot FAQ asks: one message per second per chat and 30 per second per bot by default (an account `perSecond` limit overrides the bot default).
 * Contract tests pin the seven.io OpenAPI at `adc5f23` and use the current webhook examples.
+* **Contacts without a phone number** (WhatsApp username or user ID only) are named as such in Contacts, Messages and the message and contact details ("WhatsApp username, no phone number" / "WhatsApp user ID, no phone number"); the Contacts column is called "Contact" and the number check says "No phone number" instead of "Not checked". Long usernames wrap (or are shortened in the Inbox contact button) instead of pushing the table actions out of view at 1024 to 1280 px. The contact dialog shows when a contact stopped WhatsApp marketing messages and explains the WhatsApp block (error 130403) instead of the raw `whatsapp_blocked`. Row actions name the contact ("Open @anna").
 
 ## [1.4.1](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.0...messagegate-v1.4.1) (2026-12-01)
 
