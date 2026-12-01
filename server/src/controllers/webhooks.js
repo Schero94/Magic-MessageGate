@@ -7,10 +7,16 @@
  * `:path` is a random 32-character id per account (not guessable), and every
  * request must carry the provider's signature. Failures answer 401 without
  * detail; successful requests answer 200 quickly. Bodies are read raw by the
- * middleware in utils/raw-body.js (limit 512 KB).
+ * middleware in utils/raw-body.js (limit 512 KB, Meta 4 MiB).
+ *
+ * The per-path rate limit (`rateLimits.webhookPerMinute`) only counts
+ * requests that are not a signature-valid Meta POST: Meta delivers every
+ * event of a busy number to the same URL (and retries for 7 days after an
+ * outage), so a valid burst must not be answered with 429.
  */
 const { coreFor } = require('../services');
 const { hit } = require('../store/coordination');
+const signatures = require('../utils/signatures');
 
 const PROVIDERS = new Set(['meta', 'telegram', 'seven', 'twilio']);
 
@@ -51,16 +57,25 @@ module.exports = ({ strapi }) => ({
     const account = appLevel ? null : await core.accounts.byWebhookPath(provider, path);
     if (!appLevel && (!account || !account.is_active)) return unauthorized();
 
-    const hits = await hit(core.ctx.knex, `webhook:${appLevel ? 'meta-app' : account.id}`, 60_000, 1, core.ctx.now());
-    if (hits > core.ctx.config.rateLimits.webhookPerMinute) {
-      ctx.status = 429;
-      ctx.body = '';
-      return undefined;
-    }
-
     const headers = Object.fromEntries(
       Object.entries(ctx.request.headers || {}).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v[0] : v])
     );
+    const signedMeta =
+      provider === 'meta' &&
+      ctx.method === 'POST' &&
+      signatures.verifyMeta(
+        ctx.state.messagegateRaw || Buffer.alloc(0),
+        headers['x-hub-signature-256'],
+        (appConfig || core.accounts.configOf(account)).appSecret
+      );
+    if (!signedMeta) {
+      const hits = await hit(core.ctx.knex, `webhook:${appLevel ? 'meta-app' : account.id}`, 60_000, 1, core.ctx.now());
+      if (hits > core.ctx.config.rateLimits.webhookPerMinute) {
+        ctx.status = 429;
+        ctx.body = '';
+        return undefined;
+      }
+    }
     const base = core.ctx.publicUrl || ctx.origin;
     const url = `${base}${ctx.originalUrl}`;
 

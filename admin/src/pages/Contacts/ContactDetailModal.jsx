@@ -133,7 +133,7 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
     <Modal.Root open onOpenChange={(open) => !open && onClose()}>
       <Modal.Content aria-describedby={undefined}>
         <Modal.Header>
-          <Modal.Title>{c?.phoneMasked || t('contact.title', 'Contact')}</Modal.Title>
+          <Modal.Title>{c?.phoneMasked || c?.waHandle || t('contact.title', 'Contact')}</Modal.Title>
         </Modal.Header>
         <Modal.Body>
           {error && !c ? (

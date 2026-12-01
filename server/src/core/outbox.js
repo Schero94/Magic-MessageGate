@@ -836,7 +836,7 @@ function createOutbox(ctx, deps) {
       const receipts = affected(
         await ctx
           .knex(T.receipts)
-          .where('received_at', '<', now - retention.receiptDays * 86_400_000)
+          .where('received_at', '<', now - Math.max(7, Number(retention.receiptDays) || 7) * 86_400_000)
           .del()
       );
       await ctx

@@ -57,6 +57,7 @@ function createInbound(ctx, deps) {
         ? {
             id: contact.document_id,
             phoneMasked: phone ? `${phone.slice(0, 4)}•••${phone.slice(-2)}` : null,
+            waHandle: phone ? null : deps.contacts.waHandleOf(contact),
             userId: contact.user_id ?? null,
           }
         : null,

@@ -69,7 +69,7 @@ export const ConversationView = ({ contactId }) => {
   const items = data?.items || [];
   const contact = data?.contact || null;
   const target = replyTarget(items);
-  const phone = contact?.phoneMasked || t('inbox.contact.unknown', 'Unknown contact');
+  const phone = contact?.phoneMasked || contact?.waHandle || t('inbox.contact.unknown', 'Unknown contact');
 
   // Loading the conversation marked its messages as read: update the tab badge.
   const loaded = Boolean(data);

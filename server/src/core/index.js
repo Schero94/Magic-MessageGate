@@ -160,7 +160,7 @@ function createCore(input) {
       at,
     });
     if (!row) return { duplicate: true };
-    await contacts.touch(contact.id, 'inbound', at, channel);
+    await contacts.touch(contact.id, 'inbound', at, channel, account?.id ?? null);
     return inbound.get(row.document_id);
   }
 

@@ -6,8 +6,9 @@
  *
  * Every request is authenticated with the provider's signature before any
  * work happens; every event is de-duplicated through `mg_webhook_receipts`
- * (providers retry, Meta for up to 36 hours), and statuses only move
- * forward (outbox.applyProviderStatus).
+ * (providers retry, Meta for up to 7 days:
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview ),
+ * and statuses only move forward (outbox.applyProviderStatus).
  */
 const { claimOnce, unclaim } = require('../store/coordination');
 const signatures = require('../utils/signatures');
@@ -64,7 +65,7 @@ function createWebhooks(ctx, deps) {
   async function receive(input) {
     const row = await deps.inbound.record(input);
     if (!row || !input.contact) return row;
-    await deps.contacts.touch(input.contact.id, 'inbound', input.at, input.channel);
+    await deps.contacts.touch(input.contact.id, 'inbound', input.at, input.channel, input.account?.id ?? null);
     if (input.text && (await isOptOut(input.text))) {
       await deps.contacts.setConsent(input.contact.id, input.channel, 'revoked', 'keyword');
     }
@@ -81,6 +82,56 @@ function createWebhooks(ctx, deps) {
     const parsed = parsePhone(raw.startsWith('+') ? raw : `+${raw}`, settings.defaultCountry);
     if (!parsed.valid) return null;
     return (await deps.contacts.upsertByPhone(parsed.e164, { country: settings.defaultCountry })).row;
+  }
+
+  /**
+   * Contact of a Cloud API inbound message. `from` (phone number) is
+   * optional since April 2026 for users with a username; `from_user_id`
+   * and `contacts[].user_id` (BSUID) are always present.
+   * https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids
+   *
+   * @param {object} message
+   * @param {object[]} contacts - `value.contacts`
+   * @returns {Promise<object|null>}
+   */
+  async function contactForMeta(message, contacts) {
+    const settings = await deps.settings.get();
+    const from = typeof message.from === 'string' ? message.from : null;
+    const fromUserId = typeof message.from_user_id === 'string' ? message.from_user_id : null;
+    const info =
+      contacts.find((c) => (fromUserId && c?.user_id === fromUserId) || (from && c?.wa_id === from)) ||
+      (contacts.length === 1 ? contacts[0] : null);
+    return deps.contacts.upsertByWhatsapp({
+      phone: from,
+      userId: fromUserId || (typeof info?.user_id === 'string' ? info.user_id : null),
+      username: info?.profile?.username ?? null,
+      country: settings.defaultCountry,
+    });
+  }
+
+  /**
+   * Meta `user_preferences` webhook: the user stopped or resumed marketing
+   * messages.
+   * https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/user_preferences
+   *
+   * @param {object} value
+   * @returns {Promise<void>}
+   */
+  async function metaUserPreferences(value) {
+    const settings = await deps.settings.get();
+    for (const pref of Array.isArray(value.user_preferences) ? value.user_preferences.slice(0, 100) : []) {
+      if (pref?.category !== 'marketing_messages' || !['stop', 'resume'].includes(pref.value)) continue;
+      const at = Number(pref.timestamp) * 1000 || ctx.now();
+      const who = pref.user_id || pref.wa_id;
+      await once('meta', `pref:${String(who).slice(0, 140)}:${pref.value}:${pref.timestamp}`, async () => {
+        const contact = await deps.contacts.upsertByWhatsapp({
+          phone: typeof pref.wa_id === 'string' ? pref.wa_id : null,
+          userId: typeof pref.user_id === 'string' ? pref.user_id : null,
+          country: settings.defaultCountry,
+        });
+        if (contact) await deps.contacts.setWhatsappMarketing(contact.id, pref.value === 'stop', at);
+      });
+    }
   }
 
   /**
@@ -181,14 +232,19 @@ function createWebhooks(ctx, deps) {
           if (change.field === 'message_template_status_update') {
             const key = `tpl:${value.message_template_id}:${value.event}:${entry.time || ''}`;
             await once('meta', key, () =>
-              deps.templates.applyProviderStatus({
+              deps.templates.applyProviderEvent({
                 name: String(value.message_template_name || ''),
                 language: String(value.message_template_language || ''),
                 status: String(value.event || ''),
                 id: value.message_template_id ? String(value.message_template_id) : undefined,
                 reason: value.reason,
+                wabaId: entry?.id ? String(entry.id) : undefined,
               })
             );
+            continue;
+          }
+          if (change.field === 'user_preferences') {
+            await metaUserPreferences(value);
             continue;
           }
           if (change.field !== 'messages') continue;
@@ -208,9 +264,28 @@ function createWebhooks(ctx, deps) {
           }
           const messages = Array.isArray(value.messages) ? value.messages.slice(0, 100) : [];
           const owner = messages.length ? account || (await metaAccountFor(value.metadata?.phone_number_id)) : null;
+          const contacts = Array.isArray(value.contacts) ? value.contacts.slice(0, 100) : [];
           for (const message of messages) {
-            if (typeof message?.id !== 'string' || typeof message?.from !== 'string') continue;
-            const contact = await contactByPhone(message.from);
+            if (typeof message?.id !== 'string') continue;
+            if (message.type === 'system') {
+              // The user changed their phone number or BSUID: update the
+              // contact, store nothing in the inbox.
+              const system = message.system || {};
+              await once('meta', `sys:${message.id}`, async () => {
+                const settings = await deps.settings.get();
+                await deps.contacts.applyWhatsappIdentityChange({
+                  type: String(system.type || ''),
+                  fromPhone: typeof message.from === 'string' ? message.from : null,
+                  previousUserId: system.previous_user_id,
+                  userId: system.user_id,
+                  newPhone: typeof system.wa_id === 'string' ? system.wa_id : null,
+                  country: settings.defaultCountry,
+                });
+              });
+              continue;
+            }
+            if (typeof message.from !== 'string' && typeof message.from_user_id !== 'string') continue;
+            const contact = await contactForMeta(message, contacts);
             if (!contact) continue;
             await receive({
               provider: 'meta',
