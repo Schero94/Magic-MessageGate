@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.0...messagegate-v1.4.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* Embedded Signup v5, Graph API v26.0, authentication templates ([#35](https://github.com/Schero94/Magic-MessageGate/issues/35)) ([39202fa](https://github.com/Schero94/Magic-MessageGate/commit/39202fa30d334fa02097c26d059b7b5d1fed3360))
+
 # [1.4.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.3.2...messagegate-v1.4.0) (2026-12-01)
 
 
