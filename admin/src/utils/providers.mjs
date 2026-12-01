@@ -13,16 +13,28 @@
  * @property {boolean} [required] - Must be set.
  * @property {RegExp} [pattern] - Expected format.
  * @property {string} [placeholder] - Example value.
+ * @property {boolean} [advanced] - Optional and rarely needed: shown under "Advanced settings" (collapsed).
  */
 
 /** @type {ProviderField[]} */
 const TWILIO_CREDENTIALS = [
   { name: 'accountSid', required: true, pattern: /^AC[0-9a-f]{32}$/, placeholder: 'AC…' },
   { name: 'authToken', secret: true, required: true, pattern: /^[0-9a-f]{32}$/ },
-  { name: 'apiKeySid', pattern: /^SK[0-9a-f]{32}$/, placeholder: 'SK…' },
-  { name: 'apiKeySecret', secret: true, pattern: /^\S{8,128}$/ },
-  { name: 'webhookKeyId', pattern: /^[A-Za-z0-9_-]{1,128}$/, placeholder: 'webhooks_sharedkey_…' },
-  { name: 'webhookKeySecret', secret: true, pattern: /^\S{8,256}$/ },
+];
+
+/**
+ * Optional Twilio credentials most accounts never need (an API key instead of
+ * the auth token, a shared webhook signing key). They come after the sender
+ * fields and start collapsed, so the default form asks only for what every
+ * account needs.
+ *
+ * @type {ProviderField[]}
+ */
+const TWILIO_ADVANCED = [
+  { name: 'apiKeySid', advanced: true, pattern: /^SK[0-9a-f]{32}$/, placeholder: 'SK…' },
+  { name: 'apiKeySecret', advanced: true, secret: true, pattern: /^\S{8,128}$/ },
+  { name: 'webhookKeyId', advanced: true, pattern: /^[A-Za-z0-9_-]{1,128}$/, placeholder: 'webhooks_sharedkey_…' },
+  { name: 'webhookKeySecret', advanced: true, secret: true, pattern: /^\S{8,256}$/ },
 ];
 
 /** @type {Record<string, ProviderField[]>} */
@@ -52,6 +64,7 @@ export const PROVIDER_FIELDS = {
     ...TWILIO_CREDENTIALS,
     { name: 'from', pattern: /^\+\d{6,16}$|^[A-Za-z0-9 ]{1,11}$/, placeholder: '+4915123456789' },
     { name: 'messagingServiceSid', pattern: /^MG[0-9a-f]{32}$/, placeholder: 'MG…' },
+    ...TWILIO_ADVANCED,
   ],
 };
 
@@ -67,6 +80,7 @@ export const CHANNEL_PROVIDER_FIELDS = {
     ...TWILIO_CREDENTIALS,
     { name: 'messagingServiceSid', required: true, pattern: /^MG[0-9a-f]{32}$/, placeholder: 'MG…' },
     { name: 'twilioFallback', type: 'boolean' },
+    ...TWILIO_ADVANCED,
   ],
 };
 
@@ -126,6 +140,23 @@ export function validateCredentials(provider, values, secretsSet = {}, channel =
   )
     errors.from = errors.from || 'required';
   return errors;
+}
+
+/**
+ * Whether the "Advanced settings" of a credential form should start open:
+ * when an advanced field holds a value, a stored secret or an error, so
+ * nothing the owner set or must fix is hidden.
+ *
+ * @param {ProviderField[]} fields - Fields of the form.
+ * @param {Record<string, string | boolean>} values - Entered values.
+ * @param {Record<string, boolean>} [secretsSet] - Secrets already stored (edit mode).
+ * @param {Record<string, unknown>} [errors] - Current errors by field.
+ * @returns {boolean} Open.
+ */
+export function advancedOpen(fields, values, secretsSet = {}, errors = {}) {
+  return fields
+    .filter((field) => field.advanced)
+    .some((field) => String(values[field.name] ?? '').trim() || secretsSet[field.name] || errors[field.name]);
 }
 
 /**

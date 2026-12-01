@@ -7,6 +7,7 @@ Release type: patch (`fix:`). No breaking change.
 ### Fixed
 
 * **Twilio webhook signatures** are checked like Twilio's official validator (ported from twilio-node, no new dependency): the URL with and without the default port, repeated form fields with every value, `bodySHA256` for JSON bodies, and shared webhook keys (`X-Twilio-Webhooks-Signature-Settings`, HMAC-SHA256 or SHA1). Twilio accounts have two new optional fields for the shared key ID and secret.
+* The Twilio account form asks only for what every account needs: account SID, auth token, then the sender number or messaging service. The optional API key and shared webhook signing key sit under a collapsed "Advanced settings" section that opens by itself when one of them is set, stored or invalid. The sender hint no longer points "below", and the "Let Twilio fall back to SMS" hint names the 5 MB MMS limit for attachments.
 * Twilio inbound webhooks get an empty TwiML `<Response/>` (`text/xml`) instead of a plain `OK`.
 * Twilio error 63036 marks a number "not RCS capable" for 72 hours instead of 30 days: Twilio also uses it for a phone that is off or offline.
 * With "Let Twilio fall back to SMS" on, RCS attachments larger than 5 MB (the MMS limit) are refused before sending.

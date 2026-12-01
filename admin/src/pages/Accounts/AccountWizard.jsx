@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { Box, Button, Field, Flex, Grid, Modal, TextInput, Typography } from '@strapi/design-system';
+import { Accordion, Box, Button, Field, Flex, Grid, Modal, TextInput, Typography } from '@strapi/design-system';
 import { ArrowLeft, Check, Cross, Eye, Message, Paperclip, PaperPlane, Phone, Sparkle } from '@strapi/icons';
 
 import { BooleanField } from '../../components/ui/BooleanField';
@@ -16,6 +16,7 @@ import { channelLabels, providerLabels } from '../../utils/channels';
 import {
   CONNECT_OPTIONS,
   PROVIDER_CHANNEL,
+  advancedOpen,
   credentialPayload,
   fieldsFor,
   validateCredentials,
@@ -73,7 +74,7 @@ const fieldTexts = (t) => ({
   },
   from: {
     label: t('accounts.field.from', 'Sender number or name'),
-    hint: t('accounts.field.from.hint', 'A Twilio number in E.164 format, or set a messaging service below.'),
+    hint: t('accounts.field.from.hint', 'A Twilio number in E.164 format, or use a messaging service instead.'),
   },
   messagingServiceSid: {
     label: t('accounts.field.messagingServiceSid', 'Messaging service SID'),
@@ -113,7 +114,7 @@ const fieldTexts = (t) => ({
     label: t('accounts.field.twilioFallback', 'Let Twilio fall back to SMS by itself'),
     hint: t(
       'accounts.field.twilioFallback.hint',
-      "Off: MessageGate's routing chain decides the next channel (recommended)."
+      "Off: MessageGate's routing chain decides the next channel (recommended). On: attachments are limited to 5 MB, the MMS limit."
     ),
   },
 });
@@ -234,6 +235,11 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
     values: { ...(account?.config || {}) },
   }));
   const [errors, setErrors] = useState({});
+  const [showAdvanced, setShowAdvanced] = useState(() =>
+    account
+      ? advancedOpen(fieldsFor(account.provider, account.channel), account.config || {}, account.secretsSet)
+      : false
+  );
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [signupError, setSignupError] = useState(null);
@@ -291,6 +297,7 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
     if (!form.name.trim()) found.name = 'required';
     if (Object.keys(found).length) {
       setErrors(Object.fromEntries(Object.entries(found).map(([key, code]) => [key, messages[code]])));
+      if (advancedOpen(fieldsFor(provider, activeChannel), {}, {}, found)) setShowAdvanced(true);
       const first = Object.keys(found)[0];
       requestAnimationFrame(() => document.querySelector(`[name="${first}"]`)?.focus());
       return;
@@ -311,7 +318,11 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
       await testAndFinish(saved);
     } catch (error) {
       const { code, details } = apiError(error);
-      if (code === 'CONFIG_INVALID' && details.field) setErrors({ [details.field]: messages.invalid });
+      if (code === 'CONFIG_INVALID' && details.field) {
+        setErrors({ [details.field]: messages.invalid });
+        if (fieldsFor(provider, activeChannel).some((f) => f.advanced && f.name === details.field))
+          setShowAdvanced(true);
+      }
     } finally {
       setBusy(false);
     }
@@ -397,6 +408,61 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
         </Button>
       </Modal.Close>
     );
+
+  const credentialFields = provider ? fieldsFor(provider, activeChannel) : [];
+  const advancedFields = credentialFields.filter((field) => field.advanced);
+
+  /**
+   * One credential input (text or boolean) in the credentials grid.
+   *
+   * @param {import('../../utils/providers.mjs').ProviderField} field - Field.
+   * @returns {JSX.Element} Grid item.
+   */
+  const renderField = (field) => {
+    const text = texts[`${activeChannel}:${field.name}`] || texts[field.name];
+    if (field.type === 'boolean')
+      return (
+        <Grid.Item key={field.name} col={12} direction="column" alignItems="stretch">
+          <BooleanField
+            name={field.name}
+            label={text?.label || field.name}
+            hint={text?.hint}
+            checked={form.values[field.name] === true}
+            onCheckedChange={(value) =>
+              setForm((prev) => ({ ...prev, values: { ...prev.values, [field.name]: value } }))
+            }
+          />
+        </Grid.Item>
+      );
+    const stored = field.secret && current?.secretsSet?.[field.name];
+    return (
+      <Grid.Item key={field.name} col={6} xs={12} direction="column" alignItems="stretch">
+        <Field.Root
+          name={field.name}
+          required={field.required && !stored}
+          error={errors[field.name]}
+          hint={stored ? t('accounts.field.stored', 'Stored. Leave empty to keep it.') : text?.hint}
+        >
+          <Field.Label>{text?.label || field.name}</Field.Label>
+          <TextInput
+            name={field.name}
+            type={field.secret ? 'password' : 'text'}
+            autoComplete={field.secret ? 'new-password' : 'off'}
+            spellCheck={false}
+            value={form.values[field.name] ?? ''}
+            placeholder={stored ? '••••••••' : field.placeholder}
+            onChange={(e) => {
+              const value = e.target.value;
+              setForm((prev) => ({ ...prev, values: { ...prev.values, [field.name]: value } }));
+              setErrors((prev) => ({ ...prev, [field.name]: undefined }));
+            }}
+          />
+          <Field.Hint />
+          <Field.Error />
+        </Field.Root>
+      </Grid.Item>
+    );
+  };
 
   return (
     <Modal.Root open onOpenChange={(open) => !open && !busy && onClose()}>
@@ -507,52 +573,36 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
                       <Field.Error />
                     </Field.Root>
                   </Grid.Item>
-                  {fieldsFor(provider, activeChannel).map((field) => {
-                    const text = texts[`${activeChannel}:${field.name}`] || texts[field.name];
-                    if (field.type === 'boolean')
-                      return (
-                        <Grid.Item key={field.name} col={12} direction="column" alignItems="stretch">
-                          <BooleanField
-                            name={field.name}
-                            label={text?.label || field.name}
-                            hint={text?.hint}
-                            checked={form.values[field.name] === true}
-                            onCheckedChange={(value) =>
-                              setForm((prev) => ({ ...prev, values: { ...prev.values, [field.name]: value } }))
-                            }
-                          />
-                        </Grid.Item>
-                      );
-                    const stored = field.secret && current?.secretsSet?.[field.name];
-                    return (
-                      <Grid.Item key={field.name} col={6} xs={12} direction="column" alignItems="stretch">
-                        <Field.Root
-                          name={field.name}
-                          required={field.required && !stored}
-                          error={errors[field.name]}
-                          hint={stored ? t('accounts.field.stored', 'Stored. Leave empty to keep it.') : text?.hint}
-                        >
-                          <Field.Label>{text?.label || field.name}</Field.Label>
-                          <TextInput
-                            name={field.name}
-                            type={field.secret ? 'password' : 'text'}
-                            autoComplete={field.secret ? 'new-password' : 'off'}
-                            spellCheck={false}
-                            value={form.values[field.name] ?? ''}
-                            placeholder={stored ? '••••••••' : field.placeholder}
-                            onChange={(e) => {
-                              const value = e.target.value;
-                              setForm((prev) => ({ ...prev, values: { ...prev.values, [field.name]: value } }));
-                              setErrors((prev) => ({ ...prev, [field.name]: undefined }));
-                            }}
-                          />
-                          <Field.Hint />
-                          <Field.Error />
-                        </Field.Root>
-                      </Grid.Item>
-                    );
-                  })}
+                  {credentialFields.filter((field) => !field.advanced).map(renderField)}
                 </Grid.Root>
+                {advancedFields.length ? (
+                  <Flex direction="column" alignItems="stretch" gap={2}>
+                    <Accordion.Root
+                      value={showAdvanced ? 'advanced' : ''}
+                      onValueChange={(value) => setShowAdvanced(value === 'advanced')}
+                      collapsible
+                    >
+                      <Accordion.Item value="advanced">
+                        <Accordion.Header>
+                          <Accordion.Trigger aria-describedby="account-advanced-hint">
+                            {t('accounts.advanced', 'Advanced settings')}
+                          </Accordion.Trigger>
+                        </Accordion.Header>
+                        <Accordion.Content>
+                          <Box padding={4}>
+                            <Grid.Root gap={4}>{advancedFields.map(renderField)}</Grid.Root>
+                          </Box>
+                        </Accordion.Content>
+                      </Accordion.Item>
+                    </Accordion.Root>
+                    <Typography id="account-advanced-hint" variant="pi" textColor="neutral600">
+                      {t(
+                        'accounts.advanced.description',
+                        'API key instead of the auth token, shared webhook signing key. Most accounts need neither.'
+                      )}
+                    </Typography>
+                  </Flex>
+                ) : null}
                 <Grid.Root gap={4}>
                   <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
                     <BooleanField
