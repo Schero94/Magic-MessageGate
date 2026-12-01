@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [1.3.2](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.3.1...messagegate-v1.3.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **deps:** raise runtime dependency floors and ship the 2026-12-01 security fixes ([#33](https://github.com/Schero94/Magic-MessageGate/issues/33)) ([627f604](https://github.com/Schero94/Magic-MessageGate/commit/627f60462a37d8341d5f2ded88f9777a55a262b6))
+
 
 Release type: patch (`fix(deps)`).
 
