@@ -37,6 +37,7 @@ import {
   HEADER_FORMATS,
   LIMITS,
   MEDIA_HEADER_FORMATS,
+  approvalHelp,
   emptyTemplate,
   rcsNeedsContent,
   sameRcsCard,
@@ -361,6 +362,11 @@ export const TemplateEditorPage = () => {
                     : metaAccounts.length
                       ? t('editor.status.draft', 'Not submitted yet. Meta must approve it before it can be sent.')
                       : t('editor.status.noAccount', 'Connect a WhatsApp account to submit it to Meta.')}
+                </Typography>
+              ) : null}
+              {isWa && approvalHelp(t, saved.approvalStatus) ? (
+                <Typography variant="pi" textColor="neutral600">
+                  {approvalHelp(t, saved.approvalStatus)}
                 </Typography>
               ) : null}
               {isWa && saved.approvalStatus === 'APPROVED' && dirty ? (

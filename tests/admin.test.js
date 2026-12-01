@@ -398,3 +398,17 @@ test('reasons: every provider error code MessageGate classifies has a plain-lang
   const missing = codes.filter((code) => !reasonText(t, code));
   assert.deepEqual(missing, [], 'codes without an explanation');
 });
+
+test('templates: the editor explains what a Meta status means for sending', async () => {
+  const { approvalHelp } = await load('utils/templates.mjs');
+  const en = read('en');
+  const t = (id, fallback) => {
+    assert.equal(en[id], fallback, `${id} default differs from en.json`);
+    return fallback;
+  };
+  for (const status of ['PENDING', 'FLAGGED', 'PAUSED', 'DISABLED', 'ARCHIVED'])
+    assert.ok(approvalHelp(t, status), status);
+  assert.match(approvalHelp(t, 'FLAGGED'), /can still be sent/);
+  assert.match(approvalHelp(t, 'PAUSED'), /does not send it/);
+  for (const status of ['APPROVED', 'DRAFT', 'REJECTED']) assert.equal(approvalHelp(t, status), null, status);
+});

@@ -294,3 +294,43 @@ export function templatePayload(draft, isNew) {
   };
   return isNew ? { ...body, key: draft.key, channel: draft.channel, language: draft.language } : body;
 }
+
+/**
+ * What a Meta template status means for sending, shown next to the badge in
+ * the editor. FLAGGED still sends (SENDABLE in core/sender.js); PAUSED and DISABLED do not. Meta's
+ * REINSTATED, UNARCHIVED and LOCKED events are not statuses of their own:
+ * MessageGate re-reads the template and stores the resulting status.
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update
+ *
+ * @param {(id: string, def: string) => string} t - Translator.
+ * @param {string} status - Stored approval status.
+ * @returns {string | null} Explanation, or null when the badge says enough.
+ */
+export function approvalHelp(t, status) {
+  switch (status) {
+    case 'PENDING':
+      return t('editor.status.pending', 'Meta is reviewing it, usually within minutes, at most 24 hours.');
+    case 'FLAGGED':
+      return t(
+        'editor.status.flagged',
+        'Meta received negative feedback on this template and may disable it. It can still be sent.'
+      );
+    case 'PAUSED':
+      return t(
+        'editor.status.paused',
+        'Meta paused this template, for example because of low quality. MessageGate does not send it until Meta reinstates it; the status then updates here by webhook or with "Sync templates".'
+      );
+    case 'DISABLED':
+      return t(
+        'editor.status.disabled',
+        'Meta disabled this template because of user feedback. MessageGate does not send it unless Meta reinstates it.'
+      );
+    case 'ARCHIVED':
+      return t(
+        'editor.status.archived',
+        'Archived: Meta deletes it after 28 days unless it is unarchived in WhatsApp Manager. The status then updates here.'
+      );
+    default:
+      return null;
+  }
+}

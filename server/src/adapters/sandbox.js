@@ -105,6 +105,10 @@ function forProvider(provider) {
     provider,
     sandbox: true,
     TEMPLATE_STATUSES: meta.TEMPLATE_STATUSES,
+    // Template webhook events without a status of their own (REINSTATED,
+    // UNARCHIVED, LOCKED): the core re-reads the template; the sandbox has
+    // no remote copy, so the core's fallback applies (REINSTATED = APPROVED).
+    TEMPLATE_REFRESH_EVENTS: meta.TEMPLATE_REFRESH_EVENTS,
     STATUS: twilio.STATUS,
     DLR_STATUS: seven.DLR_STATUS,
     async send({ to, channel }) {
@@ -134,6 +138,9 @@ function forProvider(provider) {
     },
     async listTemplates() {
       return [];
+    },
+    async getTemplate() {
+      return { ok: false, code: 'SANDBOX_NO_REMOTE' };
     },
     async submitTemplate() {
       return { ok: true, id: String(crypto.randomInt(100000, 999999999)), status: 'APPROVED', code: null };
