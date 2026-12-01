@@ -128,7 +128,7 @@ const StateBadges = ({ m, unreadFilter }) => {
  */
 const ContactLink = ({ m }) => {
   const t = useT();
-  const phone = m.contact?.phoneMasked || t('inbox.contact.unknown', 'Unknown contact');
+  const phone = m.contact?.phoneMasked || m.contact?.waHandle || t('inbox.contact.unknown', 'Unknown contact');
   if (!m.contactId)
     return <Typography textColor="neutral600">{t('inbox.contact.erased', 'Erased contact')}</Typography>;
   return (

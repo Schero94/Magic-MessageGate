@@ -16,9 +16,46 @@ const { newId } = require('./context');
 
 const PHONE = 'contact-phone';
 const TELEGRAM = 'contact-telegram';
+const WA_USER = 'contact-wa-user';
+const WA_USERNAME = 'contact-wa-username';
 const CHANNELS = ['whatsapp', 'rcs', 'telegram', 'sms'];
 /** A learned "not RCS capable" is trusted for this long (devices change). */
 const RCS_NOT_CAPABLE_MS = 30 * 86_400_000;
+/**
+ * A learned "not reachable on WhatsApp" (error 131026) is trusted for this
+ * long. 131026 has several causes that end (old app, unaccepted terms, a
+ * number that joins WhatsApp later), so it must not block a number forever.
+ */
+const WA_UNREACHABLE_MS = 30 * 86_400_000;
+/** Meta's customer service window: 24 hours after the user's last message. */
+const WA_WINDOW_MS = 24 * 3_600_000;
+
+/**
+ * Business-scoped user ID: ISO 3166 alpha-2 country code, a period, an
+ * optional `ENT.` (parent BSUID) and up to 128 alphanumeric characters.
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids
+ */
+const BSUID_RE = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9]{1,128}$/;
+
+/**
+ * @param {unknown} value
+ * @returns {string|null} The BSUID, or null when it is not one.
+ */
+const asBsuid = (value) => (typeof value === 'string' && BSUID_RE.test(value) ? value : null);
+
+/**
+ * @param {unknown} value
+ * @returns {string|null} A WhatsApp username without control characters (max 64).
+ */
+const asUsername = (value) => {
+  if (typeof value !== 'string') return null;
+  const clean = [...value]
+    .filter((ch) => ch.charCodeAt(0) > 31 && ch.charCodeAt(0) !== 127)
+    .join('')
+    .trim()
+    .slice(0, 64);
+  return clean || null;
+};
 
 /**
  * @param {import('./context').CoreContext} ctx
@@ -26,6 +63,21 @@ const RCS_NOT_CAPABLE_MS = 30 * 86_400_000;
 function createContacts(ctx) {
   const phoneHash = (e164) => hashValue(e164, PHONE, ctx.encryptionKey);
   const chatHash = (chatId) => hashValue(String(chatId), TELEGRAM, ctx.encryptionKey);
+  const waUserHash = (userId) => hashValue(String(userId), WA_USER, ctx.encryptionKey);
+
+  /**
+   * Short, non-identifying label of a WhatsApp user without a phone number:
+   * `@username`, or the BSUID's country code with its last two characters.
+   *
+   * @param {object} row
+   * @returns {string|null}
+   */
+  function waHandleOf(row) {
+    const username = row?.wa_username_sealed ? tryOpen(row.wa_username_sealed, WA_USERNAME, ctx.encryptionKey) : null;
+    if (username) return `@${username}`;
+    const userId = row?.wa_user_sealed ? tryOpen(row.wa_user_sealed, WA_USER, ctx.encryptionKey) : null;
+    return userId ? `${userId.slice(0, 3)}•••${userId.slice(-2)}` : null;
+  }
 
   /**
    * @param {object} row
@@ -44,9 +96,13 @@ function createContacts(ctx) {
       locale: row.locale || null,
       country: row.country || null,
       lineType: row.line_type || null,
+      waHandle: waHandleOf(row),
       whatsapp: {
         reachability: row.wa_reachability,
         since: row.wa_reachability_at ? Number(row.wa_reachability_at) : null,
+        userIdKnown: Boolean(row.wa_user_hash),
+        lastInboundAt: row.wa_inbound_at ? Number(row.wa_inbound_at) : null,
+        marketingStoppedAt: row.wa_marketing_stop_at ? Number(row.wa_marketing_stop_at) : null,
       },
       rcs: {
         capability: row.rcs_capability || 'unknown',
@@ -85,6 +141,8 @@ function createContacts(ctx) {
   const api = {
     phoneHash,
     chatHash,
+    waUserHash,
+    waHandleOf,
 
     /**
      * Finds or creates a contact for a phone number (race-safe on the
@@ -126,6 +184,173 @@ function createContacts(ctx) {
     },
 
     /**
+     * Finds or creates the contact of a WhatsApp user from a webhook. Since
+     * April 2026 a user with a username may arrive without a phone number
+     * (`from` and `wa_id` omitted); the business-scoped user ID (BSUID,
+     * `from_user_id` / `contacts[].user_id`) is always present. The phone
+     * number wins when both are known: the BSUID is attached to the phone
+     * contact (and taken from a phone-less contact that held it before).
+     *
+     * @param {{phone?: string|null, userId?: string|null, username?: string|null, country?: string}} input
+     * @returns {Promise<object|null>} Contact row, or null without a usable identifier.
+     */
+    async upsertByWhatsapp({ phone = null, userId = null, username = null, country = 'DE' } = {}) {
+      const bsuid = asBsuid(userId);
+      const name = asUsername(username);
+      const parsed = phone ? parsePhone(String(phone).startsWith('+') ? phone : `+${phone}`, country) : null;
+      const e164 = parsed?.valid ? parsed.e164 : null;
+      if (!e164 && !bsuid) return null;
+      const now = ctx.now();
+      let row;
+      if (e164) row = (await api.upsertByPhone(e164, { country })).row;
+      else {
+        row = (await ctx.knex(T.contacts).where('wa_user_hash', waUserHash(bsuid)).orderBy('id').first()) || null;
+        if (!row) {
+          try {
+            await ctx.knex(T.contacts).insert({
+              document_id: newId(),
+              wa_user_hash: waUserHash(bsuid),
+              wa_user_sealed: seal(bsuid, WA_USER, ctx.encryptionKey),
+              wa_username_sealed: name ? seal(name, WA_USERNAME, ctx.encryptionKey) : null,
+              country: bsuid.slice(0, 2),
+              wa_reachability: 'unknown',
+              created_at: now,
+              updated_at: now,
+            });
+          } catch {
+            // A parallel webhook created it.
+          }
+          return (await ctx.knex(T.contacts).where('wa_user_hash', waUserHash(bsuid)).orderBy('id').first()) || null;
+        }
+      }
+      const update = {};
+      if (bsuid && row.wa_user_hash !== waUserHash(bsuid)) {
+        // One BSUID belongs to one contact: release it from an older,
+        // phone-less contact before attaching it here.
+        await ctx
+          .knex(T.contacts)
+          .where('wa_user_hash', waUserHash(bsuid))
+          .whereNot('id', row.id)
+          .update({ wa_user_hash: null, wa_user_sealed: null, updated_at: now });
+        update.wa_user_hash = waUserHash(bsuid);
+        update.wa_user_sealed = seal(bsuid, WA_USER, ctx.encryptionKey);
+      }
+      if (name) {
+        const current = row.wa_username_sealed ? tryOpen(row.wa_username_sealed, WA_USERNAME, ctx.encryptionKey) : null;
+        if (current !== name) update.wa_username_sealed = seal(name, WA_USERNAME, ctx.encryptionKey);
+      }
+      if (Object.keys(update).length) {
+        await ctx
+          .knex(T.contacts)
+          .where('id', row.id)
+          .update({ ...update, updated_at: now });
+        Object.assign(row, update);
+      }
+      return row;
+    },
+
+    /**
+     * Applies a WhatsApp `system` message: the user changed their phone
+     * number (`user_changed_number`) or their BSUID (`user_changed_user_id`).
+     * The contact is found by the previous BSUID or the sender's phone
+     * number; a new phone number that already belongs to another contact is
+     * not moved (the contacts stay separate).
+     *
+     * @param {{type: string, fromPhone?: string|null, previousUserId?: string|null, userId?: string|null, newPhone?: string|null, country?: string}} change
+     * @returns {Promise<boolean>} Whether a contact was updated.
+     */
+    async applyWhatsappIdentityChange({ type, fromPhone, previousUserId, userId, newPhone, country = 'DE' }) {
+      if (type !== 'user_changed_number' && type !== 'user_changed_user_id') return false;
+      let row = null;
+      const previous = asBsuid(previousUserId);
+      if (previous) row = (await ctx.knex(T.contacts).where('wa_user_hash', waUserHash(previous)).first()) || null;
+      if (!row && fromPhone) {
+        const parsed = parsePhone(String(fromPhone).startsWith('+') ? fromPhone : `+${fromPhone}`, country);
+        if (parsed.valid) row = await api.getRowByPhone(parsed.e164);
+      }
+      if (!row) return false;
+      const now = ctx.now();
+      const update = { updated_at: now };
+      const bsuid = asBsuid(userId);
+      if (bsuid) {
+        await ctx
+          .knex(T.contacts)
+          .where('wa_user_hash', waUserHash(bsuid))
+          .whereNot('id', row.id)
+          .update({ wa_user_hash: null, wa_user_sealed: null, updated_at: now });
+        update.wa_user_hash = waUserHash(bsuid);
+        update.wa_user_sealed = seal(bsuid, WA_USER, ctx.encryptionKey);
+      }
+      if (type === 'user_changed_number' && newPhone) {
+        const parsed = parsePhone(String(newPhone).startsWith('+') ? newPhone : `+${newPhone}`, country);
+        if (parsed.valid) {
+          const taken = await api.getRowByPhone(parsed.e164);
+          if (!taken) {
+            update.phone_hash = phoneHash(parsed.e164);
+            update.phone_sealed = seal(parsed.e164, PHONE, ctx.encryptionKey);
+            update.country = parsed.country;
+            // Reachability and line checks were learned for the old number.
+            update.wa_reachability = 'unknown';
+            update.wa_reachability_at = now;
+            update.line_active = null;
+            update.line_checked_at = null;
+          } else if (taken.id !== row.id) {
+            ctx.log.info('[magic-messagegate] WhatsApp number change: the new number belongs to another contact');
+          }
+        }
+      }
+      await ctx.knex(T.contacts).where('id', row.id).update(update);
+      return true;
+    },
+
+    /**
+     * Decrypted BSUID of a contact (server side only).
+     *
+     * @param {object} row
+     * @returns {string|null}
+     */
+    waUserIdOf(row) {
+      return row?.wa_user_sealed ? tryOpen(row.wa_user_sealed, WA_USER, ctx.encryptionKey) : null;
+    },
+
+    /**
+     * Records that the contact stopped (or resumed) WhatsApp marketing
+     * messages: error 131050 or the `user_preferences` webhook.
+     *
+     * @param {number} contactId
+     * @param {boolean} stopped
+     * @param {number} [at]
+     * @returns {Promise<void>}
+     */
+    async setWhatsappMarketing(contactId, stopped, at = ctx.now()) {
+      await ctx
+        .knex(T.contacts)
+        .where('id', contactId)
+        .update({ wa_marketing_stop_at: stopped ? at : null, updated_at: ctx.now() });
+    },
+
+    /**
+     * Business numbers (account ids) whose 24-hour customer service window
+     * is open for this contact, newest first. `legacy` is true when only the
+     * account-less timestamp is known (upgrades from 1.3 and inbound
+     * messages without a known account) and it is still inside 24 hours.
+     *
+     * @param {object} row - Contact row.
+     * @returns {Promise<{accounts: number[], legacy: boolean, anyKnown: boolean}>}
+     */
+    async whatsappWindow(row) {
+      const since = ctx.now() - WA_WINDOW_MS;
+      const rows = row?.id
+        ? await ctx.knex(T.waWindows).where('contact_id', row.id).orderBy('last_inbound_at', 'desc')
+        : [];
+      return {
+        accounts: rows.filter((r) => Number(r.last_inbound_at) > since).map((r) => Number(r.account_id)),
+        legacy: rows.length === 0 && Number(row?.wa_inbound_at || 0) > since,
+        anyKnown: rows.length > 0,
+      };
+    },
+
+    /**
      * @param {number} userId
      * @returns {Promise<object|null>}
      */
@@ -155,12 +380,16 @@ function createContacts(ctx) {
       const unique = [...new Set(ids.filter((v) => v != null))];
       const map = new Map();
       if (!unique.length) return map;
-      const rows = await ctx.knex(T.contacts).whereIn('id', unique).select('id', 'document_id', 'phone_sealed');
+      const rows = await ctx
+        .knex(T.contacts)
+        .whereIn('id', unique)
+        .select('id', 'document_id', 'phone_sealed', 'wa_user_sealed', 'wa_username_sealed');
       for (const row of rows) {
         const phone = row.phone_sealed ? tryOpen(row.phone_sealed, PHONE, ctx.encryptionKey) : null;
         map.set(row.id, {
           id: row.document_id,
           phoneMasked: phone ? `${phone.slice(0, 4)}•••${phone.slice(-2)}` : null,
+          waHandle: phone ? null : waHandleOf(row),
         });
       }
       return map;
@@ -324,13 +553,22 @@ function createContacts(ctx) {
      * @returns {Promise<void>}
      */
     async setWhatsappReachability(contactId, state) {
-      const result = await ctx
+      if (state === 'unreachable') {
+        // Always refresh the time: the mark expires 30 days after the last 131026.
+        const before = await ctx.knex(T.contacts).where('id', contactId).first('wa_reachability');
+        await ctx
+          .knex(T.contacts)
+          .where('id', contactId)
+          .update({ wa_reachability: state, wa_reachability_at: ctx.now(), updated_at: ctx.now() });
+        if (before && before.wa_reachability !== 'unreachable')
+          ctx.emit('messagegate.contact.unreachable', { channel: 'whatsapp', at: ctx.now() });
+        return;
+      }
+      await ctx
         .knex(T.contacts)
         .where('id', contactId)
         .whereNot('wa_reachability', state)
         .update({ wa_reachability: state, wa_reachability_at: ctx.now(), updated_at: ctx.now() });
-      if (state === 'unreachable' && affected(result) === 1)
-        ctx.emit('messagegate.contact.unreachable', { channel: 'whatsapp', at: ctx.now() });
     },
 
     /**
@@ -360,6 +598,20 @@ function createContacts(ctx) {
     },
 
     /**
+     * Whether WhatsApp should be skipped because of a recent 131026. The
+     * mark expires after 30 days and is cleared by an inbound WhatsApp
+     * message or a delivery.
+     *
+     * @param {object} row
+     * @returns {boolean}
+     */
+    waKnownUnreachable(row) {
+      return (
+        row?.wa_reachability === 'unreachable' && ctx.now() - Number(row.wa_reachability_at || 0) < WA_UNREACHABLE_MS
+      );
+    },
+
+    /**
      * Stores the HLR result on the contact for the admin list.
      *
      * @param {string} hash - Phone hash.
@@ -378,13 +630,18 @@ function createContacts(ctx) {
     },
 
     /**
+     * Records activity. An inbound WhatsApp message also opens the 24-hour
+     * window of the business number (account) it arrived on and clears a
+     * learned "unreachable" mark.
+     *
      * @param {number} contactId
      * @param {'inbound'|'delivered'|'read'} kind
      * @param {number} at
      * @param {string} [channel]
+     * @param {number|null} [accountId] - Account the inbound message arrived on.
      * @returns {Promise<void>}
      */
-    async touch(contactId, kind, at, channel) {
+    async touch(contactId, kind, at, channel, accountId = null) {
       const column =
         kind === 'inbound' ? 'last_inbound_at' : kind === 'delivered' ? 'last_delivered_at' : 'last_read_at';
       const update = { [column]: at, updated_at: ctx.now() };
@@ -394,6 +651,29 @@ function createContacts(ctx) {
         .where('id', contactId)
         .andWhere((q) => q.whereNull(column).orWhere(column, '<', at))
         .update(update);
+      if (kind !== 'inbound' || channel !== 'whatsapp') return;
+      await ctx
+        .knex(T.contacts)
+        .where('id', contactId)
+        .andWhere((q) => q.whereNull('wa_inbound_at').orWhere('wa_inbound_at', '<', at))
+        .update({ wa_inbound_at: at });
+      await api.setWhatsappReachability(contactId, 'ok');
+      if (!Number.isInteger(Number(accountId)) || !accountId) return;
+      const key = { contact_id: contactId, account_id: Number(accountId) };
+      // Move the time forward only (webhooks arrive out of order, in parallel).
+      const forward = () =>
+        ctx.knex(T.waWindows).where(key).andWhere('last_inbound_at', '<', at).update({ last_inbound_at: at });
+      if (affected(await forward()) === 0) {
+        if (!(await ctx.knex(T.waWindows).where(key).first())) {
+          try {
+            await ctx.knex(T.waWindows).insert({ ...key, last_inbound_at: at });
+          } catch {
+            // A parallel webhook inserted it first.
+          }
+        }
+        // A parallel webhook may have inserted an older time meanwhile.
+        await forward();
+      }
     },
 
     /**
@@ -524,6 +804,7 @@ function createContacts(ctx) {
         await trx(T.consents).where('contact_id', row.id).del();
         await trx(T.suppressions).where('contact_id', row.id).del();
         await trx(T.linkTokens).where('contact_id', row.id).del();
+        await trx(T.waWindows).where('contact_id', row.id).del();
         await trx(T.contacts).where('id', row.id).del();
       });
     },
@@ -531,4 +812,4 @@ function createContacts(ctx) {
   return api;
 }
 
-module.exports = { createContacts, CHANNELS };
+module.exports = { createContacts, CHANNELS, BSUID_RE, WA_UNREACHABLE_MS };

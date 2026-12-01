@@ -146,7 +146,7 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
   },
   ```
 
-  In the Meta app, set the webhook callback URL to `https://<your-cms>/api/magic-messagegate/webhooks/meta/app` with the same verify token, and subscribe to the `messages` and `message_template_status_update` fields.
+  In the Meta app, set the webhook callback URL to `https://<your-cms>/api/magic-messagegate/webhooks/meta/app` with the same verify token, and subscribe to the `messages`, `message_template_status_update` and `user_preferences` fields.
 
   Strapi's content security policy blocks Meta's script by default. Allow it in `config/middlewares.js`:
 
@@ -363,7 +363,7 @@ Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allo
 | `contentApi.allowUsersPermissions`        | `false`                   | Let users-permissions logins call the Content API                     |
 | `rateLimits.sendPerMinute`                | `120`                     | Content API sends per API token, shared by all processes              |
 | `rateLimits.lookupPerMinute`              | `30`                      | Content API lookups per caller                                        |
-| `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests per account                                          |
+| `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests per account (signature-valid Meta POSTs not counted) |
 | `rateLimits.adminWritePerMinute`          | `60`                      | Admin write actions per admin user                                    |
 | `rateLimits.inboundPerMinute`             | `300`                     | Content API reads of inbound messages and files per token             |
 | `rateLimits.downloadPerMinute`            | `60`                      | Signed file downloads per IP                                          |

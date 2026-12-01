@@ -669,6 +669,58 @@ function createTemplates(ctx, deps) {
     },
 
     /**
+     * Applies a `message_template_status_update` webhook event. Statuses
+     * are stored as they are; REINSTATED, UNARCHIVED and LOCKED carry no
+     * status of their own, so the template is read again from Meta
+     * (otherwise a reinstated template would stay PAUSED or DISABLED and an
+     * unarchived one ARCHIVED). When that read fails, REINSTATED means
+     * "can be sent again" (APPROVED); the other two keep the stored status
+     * until the next sync.
+     * https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/message_template_status_update
+     *
+     * @param {{name: string, language: string, status: string, id?: string, reason?: string, wabaId?: string}} update
+     * @returns {Promise<boolean>} Whether a template changed.
+     */
+    async applyProviderEvent(update) {
+      const adapter = ctx.adapter('meta');
+      if (!adapter.TEMPLATE_REFRESH_EVENTS.includes(update.status)) return api.applyProviderStatus(update);
+      const q = ctx.knex(T.templates).where({ channel: 'whatsapp' });
+      if (update.id) q.andWhere('provider_template_id', String(update.id));
+      else q.andWhere({ key: update.name, language: update.language });
+      const row = await q.first();
+      let account = row?.account_id ? await deps.accounts.getRowById(row.account_id) : null;
+      if (!account || account.provider !== 'meta') {
+        const candidates = (await deps.accounts.forChannel('whatsapp')).filter((a) => a.provider === 'meta');
+        account =
+          candidates.find((a) => update.wabaId && deps.accounts.configOf(a).wabaId === String(update.wabaId)) ||
+          candidates[0] ||
+          null;
+      }
+      const id = update.id || row?.provider_template_id;
+      if (account && id) {
+        const remote = await adapter
+          .getTemplate({
+            config: deps.accounts.configOf(account),
+            id: String(id),
+            settings: ctx.config.providers.meta,
+            fetchImpl: ctx.fetchImpl,
+          })
+          .catch(() => ({ ok: false }));
+        if (remote.ok && remote.template.status) {
+          return api.applyProviderStatus({
+            name: remote.template.name || update.name,
+            language: remote.template.language || update.language,
+            status: remote.template.status,
+            id: remote.template.id,
+          });
+        }
+        ctx.log.warn(`[magic-messagegate] template ${update.status} event: re-reading the template from Meta failed`);
+      }
+      if (update.status === 'REINSTATED') return api.applyProviderStatus({ ...update, status: 'APPROVED' });
+      return false;
+    },
+
+    /**
      * Pulls every template of a Meta account and updates statuses.
      *
      * @param {string} accountDocumentId
@@ -685,6 +737,11 @@ function createTemplates(ctx, deps) {
       let updated = 0;
       let unknown = 0;
       for (const t of remote) {
+        if (!t.status) {
+          // A status this version does not know: keep the stored one.
+          unknown += 1;
+          continue;
+        }
         if (await api.applyProviderStatus({ name: t.name, language: t.language, status: t.status, id: t.id }))
           updated += 1;
         else unknown += 1;

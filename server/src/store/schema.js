@@ -19,7 +19,7 @@
  * @see https://knexjs.org/guide/schema-builder.html
  */
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const T = Object.freeze({
   accounts: 'mg_accounts',
@@ -39,6 +39,7 @@ const T = Object.freeze({
   attachmentLinks: 'mg_attachment_links',
   inbound: 'mg_inbound',
   hooksOut: 'mg_webhook_out',
+  waWindows: 'mg_wa_windows',
 });
 
 /** @type {Array<[string, (t: any) => void]>} */
@@ -322,6 +323,18 @@ const DEFINITIONS = [
       t.index(['status', 'next_attempt_at'], 'mg_webhook_out_due_idx');
     },
   ],
+  // 1.4: WhatsApp customer service window per contact and business phone
+  // number (account). Meta opens the 24-hour window per business number,
+  // so an inbound message on one number does not open it on another.
+  [
+    T.waWindows,
+    (t) => {
+      t.integer('contact_id').notNullable();
+      t.integer('account_id').notNullable();
+      t.bigInteger('last_inbound_at').notNullable();
+      t.primary(['contact_id', 'account_id'], 'mg_wa_windows_pk');
+    },
+  ],
 ];
 
 /**
@@ -336,6 +349,45 @@ const COLUMNS = [
   [T.contacts, 'line_checked_at', (t) => t.bigInteger('line_checked_at')],
   // 1.3: provider webhook registration of an account (seven.io hooks API), JSON.
   [T.accounts, 'webhook_state', (t) => t.text('webhook_state')],
+  // 1.4: business-scoped user ID (BSUID) of a WhatsApp user, sealed and
+  // looked up by keyed hash like phone numbers; usernames are sealed too.
+  // Contacts can now exist without a phone number (username users).
+  [
+    T.contacts,
+    'wa_user_hash',
+    (t) => {
+      t.string('wa_user_hash', 64);
+      t.index(['wa_user_hash'], 'mg_contacts_wa_user_idx');
+    },
+  ],
+  [T.contacts, 'wa_user_sealed', (t) => t.text('wa_user_sealed')],
+  [T.contacts, 'wa_username_sealed', (t) => t.text('wa_username_sealed')],
+  // 1.4: last inbound WhatsApp message (any business number); the shared
+  // last_inbound_channel was overwritten by SMS, Telegram and RCS replies.
+  [T.contacts, 'wa_inbound_at', (t) => t.bigInteger('wa_inbound_at')],
+  // 1.4: the contact stopped marketing messages (error 131050 or the
+  // user_preferences webhook); cleared when the user resumes them.
+  [T.contacts, 'wa_marketing_stop_at', (t) => t.bigInteger('wa_marketing_stop_at')],
+];
+
+/**
+ * One-time data steps after columns were added, keyed by schema version.
+ * Each step is idempotent, so a parallel process may run it too.
+ *
+ * @type {Array<[number, (knex: import('knex').Knex) => Promise<void>]>}
+ */
+const BACKFILLS = [
+  [
+    3,
+    // Keep open WhatsApp windows across the upgrade: before 1.4 only
+    // last_inbound_at + last_inbound_channel recorded them.
+    async (knex) => {
+      await knex(T.contacts)
+        .where('last_inbound_channel', 'whatsapp')
+        .whereNull('wa_inbound_at')
+        .update({ wa_inbound_at: knex.ref('last_inbound_at') });
+    },
+  ],
 ];
 
 /**
@@ -366,6 +418,11 @@ async function ensureSchema(knex) {
     }
   }
   const now = Date.now();
+  const current = await knex(T.meta).where('meta_key', 'schema_version').first('meta_value');
+  const from = current ? Number(current.meta_value) || 0 : 0;
+  for (const [version, step] of BACKFILLS) {
+    if (from < version) await step(knex);
+  }
   await knex(T.meta)
     .where('meta_key', 'schema_version')
     .andWhere('meta_value', '<', String(SCHEMA_VERSION))
@@ -393,4 +450,4 @@ async function dropSchema(knex) {
   }
 }
 
-module.exports = { T, SCHEMA_VERSION, COLUMNS, ensureSchema, dropSchema };
+module.exports = { T, SCHEMA_VERSION, COLUMNS, BACKFILLS, ensureSchema, dropSchema };
