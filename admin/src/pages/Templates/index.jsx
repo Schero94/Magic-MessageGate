@@ -18,7 +18,7 @@ import {
   Typography,
   VisuallyHidden,
 } from '@strapi/design-system';
-import { Feather, Pencil, Plus, Search, Trash } from '@strapi/icons';
+import { Eye, Feather, Pencil, Plus, Search, Trash } from '@strapi/icons';
 import { useQueryParams } from '@strapi/strapi/admin';
 import { useNavigate } from 'react-router-dom';
 
@@ -218,13 +218,25 @@ export const TemplatesPage = () => {
                       if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
                     }}
                   >
-                    <IconButton
-                      variant="ghost"
-                      label={t('templates.edit', 'Edit {name}', { name: tpl.name })}
-                      onClick={() => open(tpl.id)}
-                    >
-                      <Pencil />
-                    </IconButton>
+                    {/* Read-only roles and WhatsApp authentication templates (managed in WhatsApp Manager)
+                        open the editor read-only, so the action says "View". */}
+                    {rbac.templates.manage && !(tpl.channel === 'whatsapp' && tpl.category === 'AUTHENTICATION') ? (
+                      <IconButton
+                        variant="ghost"
+                        label={t('templates.edit', 'Edit {name}', { name: tpl.name })}
+                        onClick={() => open(tpl.id)}
+                      >
+                        <Pencil />
+                      </IconButton>
+                    ) : (
+                      <IconButton
+                        variant="ghost"
+                        label={t('templates.view', 'View {name}', { name: tpl.name })}
+                        onClick={() => open(tpl.id)}
+                      >
+                        <Eye />
+                      </IconButton>
+                    )}
                     {rbac.templates.manage ? (
                       <ConfirmAction
                         iconOnly

@@ -622,3 +622,30 @@ test('filetype: magic bytes, safe names and metadata stripping', () => {
     assert.ok(filetype.matchesType(filetype.syntheticFile(mime, 100), mime), mime);
   }
 });
+
+test('sandbox: Meta template events (PAUSED, REINSTATED, LOCKED) are applied without a TypeError', async () => {
+  const meta = require('../server/src/adapters/meta');
+  const sandbox = require('../server/src/adapters/sandbox').forProvider('meta');
+  assert.deepEqual(sandbox.TEMPLATE_REFRESH_EVENTS, meta.TEMPLATE_REFRESH_EVENTS);
+  assert.equal(typeof sandbox.getTemplate, 'function');
+  const core = await makeCore({ config: { providers: { mode: 'sandbox' } }, now: () => 1_800_000_000_000 });
+  await core.accounts.create({ channel: 'whatsapp', provider: 'meta', name: 'WA', config: CREDS.meta });
+  await core.templates.create({
+    key: 'order_shipped',
+    channel: 'whatsapp',
+    language: 'de',
+    name: 'Order shipped',
+    content: { body: 'Hallo {{name}}' },
+    variables: [{ name: 'name', example: 'Ana' }],
+  });
+  const status = async () =>
+    (await core.knex('mg_templates').where({ channel: 'whatsapp', key: 'order_shipped' }).first()).approval_status;
+  const event = (ev) =>
+    core.templates.applyProviderEvent({ name: 'order_shipped', language: 'de', status: ev, id: '777' });
+  await event('PAUSED');
+  assert.equal(await status(), 'PAUSED');
+  await event('LOCKED');
+  assert.equal(await status(), 'PAUSED', 'LOCKED keeps the stored status when nothing can be re-read');
+  await event('REINSTATED');
+  assert.equal(await status(), 'APPROVED', 'REINSTATED means the template can be sent again');
+});

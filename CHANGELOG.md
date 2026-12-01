@@ -18,6 +18,7 @@ Release type: patch (`fix:`). No breaking change.
 * Twilio error 63036 marks a number "not RCS capable" for 72 hours instead of 30 days: Twilio also uses it for a phone that is off or offline.
 * With "Let Twilio fall back to SMS" on, RCS attachments larger than 5 MB (the MMS limit) are refused before sending.
 * seven.io delivery reports: the `timestamp` (now Unix seconds with a fraction, `"1629785280.3369"`) sets the status time again; the old `YYYY-MM-DD hh:mm:ss` format is still read.
+* **Template statuses.** The editor says what a Meta status means for sending: Flagged still sends, Paused and Disabled are not sent until Meta reinstates them, Archived is deleted by Meta after 28 days unless unarchived, In review usually takes minutes. Read-only roles and WhatsApp authentication templates get a "View" row action instead of "Edit". In sandbox mode, Meta template webhooks (`message_template_status_update`) failed with a TypeError since the REINSTATED/UNARCHIVED/LOCKED handling of 1.4.1; the sandbox adapter now carries those events, so a reinstated template returns to Approved there too.
 * seven.io SMS carry `ttl` (validity in minutes) when the message deadline is shorter than seven.io's 48-hour default, so the network drops an SMS that could not be delivered in time.
 * Telegram is paced as the Bot FAQ asks: one message per second per chat and 30 per second per bot by default (an account `perSecond` limit overrides the bot default).
 * Contract tests pin the seven.io OpenAPI at `adc5f23` and use the current webhook examples.
