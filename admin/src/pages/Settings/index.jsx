@@ -648,7 +648,10 @@ export const SettingsPage = () => {
                 <NumberField
                   name="retention.receiptDays"
                   label={t('settings.retention.receipts', 'Keep raw webhook receipts')}
-                  hint={t('settings.retention.receipts.hint', 'Used to ignore duplicate provider callbacks.')}
+                  hint={t(
+                    'settings.retention.receipts.hint',
+                    'Used to ignore duplicate provider callbacks. At least 7 days, because Meta retries webhooks for up to 7 days.'
+                  )}
                   unit={t('settings.unit.days', 'days')}
                   error={errors['retention.receiptDays']}
                   value={draft.retention.receiptDays}

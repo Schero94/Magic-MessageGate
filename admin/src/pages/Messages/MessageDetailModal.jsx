@@ -265,7 +265,7 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
                 <Grid.Root gap={4}>
                   <Grid.Item col={6} xs={12}>
                     <Fact label={t('message.recipient', 'Recipient')}>
-                      {m.recipient?.phoneMasked || t('messages.erased', 'Erased contact')}
+                      {m.recipient?.phoneMasked || m.recipient?.waHandle || t('messages.erased', 'Erased contact')}
                     </Fact>
                   </Grid.Item>
                   <Grid.Item col={6} xs={12}>

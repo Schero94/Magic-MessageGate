@@ -23,6 +23,12 @@ const channelList = z
   .max(5)
   .refine((list) => new Set(list).size === list.length, { message: 'channels must be unique' });
 
+/**
+ * Webhook receipts are kept at least as long as Meta retries a webhook
+ * (7 days, https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview).
+ */
+const MIN_RECEIPT_DAYS = 7;
+
 const settingsSchema = z
   .object({
     defaultCountry: z.string().regex(/^[A-Z]{2}$/),
@@ -105,7 +111,9 @@ const settingsSchema = z
     retention: z
       .object({
         messageDays: z.number().int().min(1).max(3650),
-        receiptDays: z.number().int().min(1).max(90),
+        // Meta retries webhooks for up to 7 days, so receipts (dedupe keys)
+        // must live at least that long.
+        receiptDays: z.number().int().min(MIN_RECEIPT_DAYS).max(90),
       })
       .strict(),
   })
@@ -169,6 +177,12 @@ function createSettings(ctx) {
     if (!row) return { value: structuredClone(DEFAULTS), revision: 0 };
     const stored = parseJson(row.meta_value, {});
     const merged = withDefaults(stored);
+    // Settings saved before 1.4 may keep receipts for fewer than 7 days;
+    // raise them instead of failing validation (which would reset every
+    // setting to its default).
+    if (Number.isFinite(merged.retention?.receiptDays) && merged.retention.receiptDays < MIN_RECEIPT_DAYS) {
+      merged.retention = { ...merged.retention, receiptDays: MIN_RECEIPT_DAYS };
+    }
     const parsed = settingsSchema.safeParse(merged);
     return { value: parsed.success ? parsed.data : structuredClone(DEFAULTS), revision: Number(row.revision) };
   }
@@ -234,4 +248,4 @@ function createSettings(ctx) {
   };
 }
 
-module.exports = { createSettings, DEFAULTS, settingsSchema, CHANNELS, withDefaults, HOOK_EVENTS };
+module.exports = { createSettings, DEFAULTS, settingsSchema, CHANNELS, withDefaults, HOOK_EVENTS, MIN_RECEIPT_DAYS };

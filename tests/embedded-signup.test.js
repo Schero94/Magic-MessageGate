@@ -89,6 +89,8 @@ test('embedded signup: a Business App number (Coexistence) skips register and st
   assert.equal(account.config.coexistence, true);
   assert.equal(account.config.businessId, '5000000007');
   assert.equal(account.secretsSet.twoStepPin, undefined);
+  // M9: coexistence numbers are fixed at 20 messages per second.
+  assert.deepEqual(account.limits, { perSecond: 20 });
 });
 
 test('embedded signup: a failed exchange creates no account and reports only the step and code', async () => {

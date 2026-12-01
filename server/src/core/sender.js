@@ -11,7 +11,11 @@ const { hashValue } = require('../utils/crypto');
 const { parsePhone } = require('../utils/phone');
 const engine = require('../utils/template-engine');
 
-/** Reply buttons on a free-text message (WhatsApp interactive, Telegram inline keyboard). */
+/**
+ * Reply buttons on a free-text message (WhatsApp interactive, Telegram
+ * inline keyboard). WhatsApp requires unique button ids and titles:
+ * https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages
+ */
 const replyButtons = z
   .array(
     z
@@ -22,7 +26,13 @@ const replyButtons = z
       .strict()
   )
   .min(1)
-  .max(3);
+  .max(3)
+  .refine((list) => new Set(list.map((b) => b.payload)).size === list.length, {
+    message: 'button payloads must be unique',
+  })
+  .refine((list) => new Set(list.map((b) => b.title.toLowerCase())).size === list.length, {
+    message: 'button titles must be unique',
+  });
 
 const sendSchema = z
   .object({
@@ -66,7 +76,8 @@ const sendSchema = z
   });
 
 const PRIORITY = { high: 10, normal: 100, low: 200 };
-const WINDOW_MS = 24 * 3_600_000;
+/** Template statuses that can be sent (Meta FLAGGED templates still send). */
+const SENDABLE = ['APPROVED', 'FLAGGED'];
 const HEADER_KIND = { IMAGE: 'image', VIDEO: 'video', DOCUMENT: 'document' };
 
 /**
@@ -124,7 +135,7 @@ function createSender(ctx, deps) {
       const row = await deps.templates.resolve(channel, seed.template, seed.language);
       if (!row) return { ok: false, code: 'UNKNOWN_TEMPLATE' };
       template = deps.templates.toDto(row);
-      if ((channel === 'whatsapp' || channel === 'rcs') && template.approvalStatus !== 'APPROVED')
+      if ((channel === 'whatsapp' || channel === 'rcs') && !SENDABLE.includes(template.approvalStatus))
         return { ok: false, code: 'TEMPLATE_NOT_APPROVED' };
     }
     let to;
@@ -133,20 +144,25 @@ function createSender(ctx, deps) {
       if (!to) return { ok: false, code: 'NOT_LINKED' };
     } else {
       to = phoneOf(contact);
+      if (!to && channel === 'whatsapp') {
+        // Username users may be known only by their BSUID; Meta sends to it
+        // with `recipient`. Authentication templates (one-tap, zero-tap,
+        // copy code) need a phone number.
+        to = deps.contacts.waUserIdOf(contact);
+        if (to && template?.category === 'AUTHENTICATION') return { ok: false, code: 'PHONE_REQUIRED' };
+      }
       if (!to) return { ok: false, code: 'INVALID_PHONE' };
-      if (channel === 'whatsapp' && contact.wa_reachability === 'unreachable') return { ok: false, code: 'SUPPRESSED' };
+      if (channel === 'whatsapp' && deps.contacts.waKnownUnreachable(contact)) return { ok: false, code: 'SUPPRESSED' };
       if (channel === 'rcs' && deps.contacts.rcsKnownNotCapable(contact)) return { ok: false, code: 'RCS_NOT_CAPABLE' };
+    }
+    if (channel === 'whatsapp' && template?.category === 'MARKETING' && contact.wa_marketing_stop_at) {
+      return { ok: false, code: 'MARKETING_STOPPED' };
     }
     if (contact.id && (await deps.contacts.suppression(contact.id, channel))) return { ok: false, code: 'SUPPRESSED' };
     const authException = seed.transactional && template && template.category === 'AUTHENTICATION';
     if (settings.requireConsent && !authException) {
       const consent = contact.id ? await deps.contacts.consentStatus(contact.id, channel) : 'none';
       if (consent !== 'granted') return { ok: false, code: 'NO_CONSENT' };
-    }
-    if (!seed.template && channel === 'whatsapp') {
-      const inbound = Number(contact.last_inbound_at || 0);
-      if (contact.last_inbound_channel !== 'whatsapp' || ctx.now() - inbound > WINDOW_MS)
-        return { ok: false, code: 'WINDOW_CLOSED' };
     }
     let accountId = null;
     if (seed.accountId) {
@@ -155,6 +171,20 @@ function createSender(ctx, deps) {
       accountId = account.id;
     } else if (!(await deps.accounts.forChannel(channel)).length) {
       return { ok: false, code: 'NO_ACCOUNT' };
+    }
+    if (!seed.template && channel === 'whatsapp') {
+      // The 24-hour window is per business phone number: free text goes out
+      // only through a number the contact wrote to in the last 24 hours.
+      const window = contact.id ? await deps.contacts.whatsappWindow(contact) : { accounts: [], legacy: false };
+      if (accountId) {
+        if (!window.accounts.includes(accountId) && !window.legacy) return { ok: false, code: 'WINDOW_CLOSED' };
+      } else if (window.accounts.length) {
+        const active = new Set((await deps.accounts.forChannel(channel)).map((a) => a.id));
+        accountId = window.accounts.find((id) => active.has(id)) ?? null;
+        if (!accountId && !window.legacy) return { ok: false, code: 'WINDOW_CLOSED' };
+      } else if (!window.legacy) {
+        return { ok: false, code: 'WINDOW_CLOSED' };
+      }
     }
     let plan = null;
     if (file) {
@@ -547,8 +577,11 @@ function createSender(ctx, deps) {
     },
 
     /**
-     * Failure handler for the outbox: marks WhatsApp reachability and RCS
-     * capability and runs the next step of the fallback chain. Only called
+     * Failure handler for the outbox: marks WhatsApp reachability, marketing
+     * opt-out and blocks, RCS capability, and runs the next step of the
+     * fallback chain. Meta codes:
+     * https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
+     * Only called
      * for terminal failures, which are always "not delivered", so a
      * fallback never duplicates.
      *
@@ -559,6 +592,15 @@ function createSender(ctx, deps) {
     async onFailure(row, code) {
       if (row.contact_id && row.channel === 'whatsapp' && code === 'META_131026') {
         await deps.contacts.setWhatsappReachability(row.contact_id, 'unreachable');
+      }
+      // 131050: the user stopped marketing messages from this business.
+      if (row.contact_id && row.channel === 'whatsapp' && code === 'META_131050') {
+        await deps.contacts.setWhatsappMarketing(row.contact_id, true);
+      }
+      // 130403: WhatsApp blocks the conversation (the business blocked the
+      // user); stop until someone lifts the suppression.
+      if (row.contact_id && row.channel === 'whatsapp' && code === 'META_130403') {
+        await deps.contacts.suppress(row.contact_id, 'whatsapp', 'whatsapp_blocked');
       }
       if (row.contact_id && row.channel === 'rcs' && code === 'TWILIO_63036') {
         await deps.contacts.setRcsCapability(row.contact_id, 'not_capable');
