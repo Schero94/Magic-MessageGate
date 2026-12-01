@@ -146,5 +146,16 @@
     "name": "magic-messagegate",
     "displayName": "Magic MessageGate",
     "description": "WhatsApp, RCS, Telegram and SMS: templates, inbound inbox and delivery tracking"
+  },
+  "overrides": {
+    "@strapi/core": {
+      "glob": "^14.0.7"
+    },
+    "@strapi/admin": {
+      "rimraf": "^6.1.4"
+    },
+    "@strapi/cloud-cli": {
+      "minimatch": "^11.0.7"
+    }
   }
 }
