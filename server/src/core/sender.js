@@ -158,7 +158,15 @@ function createSender(ctx, deps) {
     }
     let plan = null;
     if (file) {
-      plan = deps.attachments.plan(channel, file);
+      // RCS with Twilio's own SMS fallback may turn into an MMS (5 MB).
+      let mmsFallback = false;
+      if (channel === 'rcs') {
+        const candidates = accountId
+          ? [await deps.accounts.getRowById(accountId)]
+          : await deps.accounts.forChannel(channel);
+        mmsFallback = candidates.some((a) => a && deps.accounts.configOf(a).twilioFallback === true);
+      }
+      plan = deps.attachments.plan(channel, file, { mmsFallback });
       if (plan.mode === 'unsupported') return { ok: false, code: plan.code };
       if (channel === 'whatsapp' && template) {
         const kind = HEADER_KIND[template.content.header?.format];

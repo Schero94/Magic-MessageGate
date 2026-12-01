@@ -21,6 +21,8 @@ const TWILIO_CREDENTIALS = [
   { name: 'authToken', secret: true, required: true, pattern: /^[0-9a-f]{32}$/ },
   { name: 'apiKeySid', pattern: /^SK[0-9a-f]{32}$/, placeholder: 'SK…' },
   { name: 'apiKeySecret', secret: true, pattern: /^\S{8,128}$/ },
+  { name: 'webhookKeyId', pattern: /^[A-Za-z0-9_-]{1,128}$/, placeholder: 'webhooks_sharedkey_…' },
+  { name: 'webhookKeySecret', secret: true, pattern: /^\S{8,256}$/ },
 ];
 
 /** @type {Record<string, ProviderField[]>} */

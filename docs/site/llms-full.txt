@@ -180,6 +180,8 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 2. Paste the token in **Accounts → Connect a channel → Telegram**. MessageGate registers the webhook with a secret token.
 3. A bot can't message someone by phone number. People link their chat through a one-time link (`https://t.me/<your_bot>?start=…`, valid for 30 minutes) that you create in **Contacts** or from code with `service('telegram').createLink(contactId)`.
 
+MessageGate paces Telegram like the [Bot FAQ](https://core.telegram.org/bots/faq) asks: at most one message per second to a chat and 30 per second per bot (set a different `perSecond` limit on the account if your bot has paid broadcasts). Messages over the limit wait a second; they do not count as a failed attempt.
+
 ### SMS (seven.io or Twilio)
 
 - **seven.io**: API key, signing key for status reports, sender ID. The same account can run the paid HLR check.
@@ -188,7 +190,7 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 Copy the webhook URL shown for the account into the provider's status and inbound settings so delivery receipts and replies arrive.
 
 - **seven.io**: **Test connection** registers the webhook for you through seven.io's [hooks API](https://docs.seven.io/en/rest-api/endpoints/webhooks): one hook each for `dlr` (status reports) and `sms_mo` (inbound SMS), request method **JSON**, pointing at the account's webhook URL. It needs a public https `server.url`. Existing hooks are read first, so testing again creates no duplicates, and hooks MessageGate did not create are never changed or deleted. The account card shows the result; **Remove webhook** deletes only the hooks MessageGate created (deleting the account does the same). seven.io signs webhooks with the account's signing key (Developer → API settings), so enter it in MessageGate as well. A hook added by hand must also use the request method JSON: seven.io's default sends form fields, which MessageGate ignores (the Strapi log then says so, and the account card warns about a non-JSON hook for its URL). SMS texts are cut at 1520 characters, seven.io's limit.
-- **Twilio**: set the URL as the status callback and the incoming-message webhook of the number or Messaging Service. With Advanced Opt-Out, a `STOP` reply revokes consent even when the keyword is not in MessageGate's own list, and Twilio error 21610 (recipient unsubscribed) does the same.
+- **Twilio**: set the URL as the status callback and the incoming-message webhook of the number or Messaging Service. With Advanced Opt-Out, a `STOP` reply revokes consent even when the keyword is not in MessageGate's own list, and Twilio error 21610 (recipient unsubscribed) does the same. MessageGate answers inbound messages with an empty TwiML `<Response/>` (no automatic reply). Signatures are checked like Twilio's own validator (URL with and without the port, repeated form fields, `bodySHA256` for JSON bodies); if you sign webhooks with a shared key instead of the auth token, enter its ID and secret in the optional "Webhook signing key" fields (HMAC-SHA256 or SHA1, read from `X-Twilio-Webhooks-Signature-Settings`).
 
 Webhook URLs and file links follow `api.rest.prefix` from `config/api` (default `/api`).
 
@@ -199,7 +201,7 @@ Webhook URLs and file links follow `api.rest.prefix` from `config/api` (default 
 3. Set the account's webhook URL as the Messaging Service's status callback and incoming-message URL.
 4. Grant `rcs` consent for contacts like for the other channels. Plain RCS text templates work at once; rich cards with a title, image and buttons need **Create on Twilio** in the template editor.
 
-Twilio offers no "can this number receive RCS" check. MessageGate tries RCS and remembers error 63036 (not RCS capable) for 30 days.
+Twilio offers no "can this number receive RCS" check. MessageGate tries RCS and remembers error 63036 for 72 hours: Twilio uses it for a phone that is off or offline as well as for one without RCS, so it is often temporary. With "Let Twilio fall back to SMS" on, attachments must stay under 5 MB, the MMS limit.
 
 ## Sending messages
 
@@ -631,7 +633,7 @@ Unknown fields are rejected (`INVALID_REQUEST`). `dryRun` is an option (service)
 
 ### Channel chain and RCS
 
-`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (new installs: `whatsapp → rcs → sms`; settings saved by 1.0 keep their chain). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned 131026), not RCS capable (learned Twilio 63036, trusted for 30 days), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
+`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (new installs: `whatsapp → rcs → sms`; settings saved by 1.0 keep their chain). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned 131026), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
 
 RCS goes through a Twilio Messaging Service that holds your approved RCS sender (`messagingServiceSid` on the RCS account). MessageGate sends `To=rcs:+…`, so Twilio does not fall back on its own and MessageGate's chain decides; set `twilioFallback: true` on the account to let Twilio fall back to SMS instead. Plain-text RCS templates (`{ text, mediaUrl? }`) are approved on save; a rich card (`title`, up to 4 `buttons` of type `URL`, `PHONE_NUMBER` or `QUICK_REPLY` with `payload`) becomes a Twilio Content template with **Create on Twilio** (`POST /templates/:id/submit` with a Twilio account) and is sent with `ContentSid` and numbered `ContentVariables` in the stored `variableOrder`.
 
@@ -647,7 +649,7 @@ Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. How ea
 | Channel  | Carries                                                                                                                                         | Limit                               |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | WhatsApp | free text → image, video or document message with caption (≤ 1024); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB |
-| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB                               |
+| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB (5 MB with `twilioFallback`)  |
 | Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link               | photo 5 MB, PDF 20 MB               |
 | SMS      | a signed, expiring download link appended to the text                                                                                           | –                                   |
 
@@ -776,7 +778,7 @@ Statuses only move forward: a late `delivered` after `read` is ignored. Retries:
 
 - `whatsapp`: `unknown`, `ok` (a message was delivered) or `unreachable` (Meta reported 131026).
 - `remote`: the cached Twilio line-type result when `remote` is on (the default) and the Twilio lookup is configured, otherwise `null`.
-- `rcs` (with `rcs: true`): `unknown`, `capable` (an RCS message was delivered) or `not_capable` (Twilio 63036 within the last 30 days).
+- `rcs` (with `rcs: true`): `unknown`, `capable` (an RCS message was delivered) or `not_capable` (Twilio 63036 within the last 72 hours).
 - `hlr` (with `hlr: true`): seven.io HLR (`GET /api/lookup/hlr`). `active` is `true` (assigned; `reachable`, or `absent` = switched off), `false` (`not_valid` or `bad_number`) or `null` (unknown). Paid; cached for `lookup.cacheDays` (30) in the database; counts against `lookup.monthlyBudget` together with Twilio lookups. `LOOKUP_DISABLED` when HLR is not configured.
 - `capabilities(phone)` returns the free summary `{ valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt }` from cached results only.
 

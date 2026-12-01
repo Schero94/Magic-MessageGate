@@ -326,6 +326,9 @@ test('attachments: Telegram sends photos by URL, other files as a link; template
     attachment: { fileId: mp4 },
   });
   await core.drain();
+  // Telegram allows one message per second to a chat: the second one waits a second.
+  core.advance(1_000);
+  await core.drain();
   const photo = fake.of('telegram.sendPhoto')[0].json;
   assert.equal(photo.photo, 'https://cms.example.test/uploads/map.png');
   assert.equal(photo.caption, 'Karte &lt;b&gt;');

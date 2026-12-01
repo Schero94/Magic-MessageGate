@@ -16,10 +16,12 @@
  *   method \n url \n md5(body) [\n account id]), hex; X-Timestamp not older
  *   than 30 s; nonce unique. https://docs.seven.io/en/rest-api/signing
  * - Twilio: X-Twilio-Signature = base64(HMAC-SHA1(auth token, url +
- *   concatenation of sorted form keys and values)).
+ *   concatenation of sorted form keys and values)), or HMAC-SHA256 with a
+ *   shared webhook key (see the Twilio section below; re-read 2026-12-01).
  *   https://www.twilio.com/docs/usage/webhooks/webhooks-security
  */
 const crypto = require('crypto');
+const querystring = require('querystring');
 
 /**
  * @param {string|Buffer} a
@@ -114,33 +116,166 @@ function verifySeven({ signingKey, headers, method, url, rawBody, now = Date.now
 
 /* -------------------------------------------------------------- Twilio */
 
+/*
+ * Port of twilio-node's request validation (src/webhooks/webhooks.ts at
+ * 17e899f6, 2026-11-05) instead of the `twilio` package (17 MB, six
+ * runtime dependencies). Docs: https://www.twilio.com/docs/usage/webhooks/webhooks-security
+ * - Form POST: HMAC over the URL plus every parameter, sorted by name;
+ *   repeated fields are de-duplicated and sorted by value.
+ * - JSON body: Twilio adds `bodySHA256` (hex SHA-256 of the raw body) to
+ *   the URL and signs the URL alone; the body hash is checked as well.
+ * - The URL is tried with and without the scheme's default port, and with a
+ *   normalised and legacy-encoded query string, as the official validator does.
+ * - `X-Twilio-Webhooks-Signature-Settings: key=<id>,algorithm=HMAC_SHA256|HMAC_SHA1`
+ *   means a shared webhook key signed the request (HMAC-SHA256 or SHA1 with
+ *   that key's secret); without the header the auth token signed it (SHA1).
+ */
+
+/**
+ * Splits a URL without normalising it (keeps the exact characters Twilio signed).
+ *
+ * @param {string} url
+ * @returns {{scheme: string, userInfo: string, host: string, port: string, rest: string}|null}
+ */
+function splitUrl(url) {
+  const match = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)/i.exec(url);
+  if (!match) return null;
+  const [prefix, scheme, authority] = match;
+  const userInfoEnd = authority.lastIndexOf('@');
+  const hostAndPort = authority.slice(userInfoEnd + 1);
+  const portStart = hostAndPort.indexOf(':', hostAndPort.lastIndexOf(']') + 1);
+  return {
+    scheme,
+    userInfo: authority.slice(0, userInfoEnd + 1),
+    host: portStart === -1 ? hostAndPort : hostAndPort.slice(0, portStart),
+    port: portStart === -1 ? '' : hostAndPort.slice(portStart),
+    rest: url.slice(prefix.length),
+  };
+}
+
+/** @param {string} url @returns {string} URL with the scheme's default port. */
+function addPort(url) {
+  const parts = splitUrl(url);
+  if (!parts || parts.port) return url;
+  const port = parts.scheme.toLowerCase() === 'https://' ? ':443' : ':80';
+  return parts.scheme + parts.userInfo + parts.host + port + parts.rest;
+}
+
+/** @param {string} url @returns {string} URL without a port. */
+function removePort(url) {
+  const parts = splitUrl(url);
+  return parts ? parts.scheme + parts.userInfo + parts.host + parts.rest : url;
+}
+
+/**
+ * Re-encodes the query string like Node's legacy `querystring` module.
+ *
+ * @param {string} url
+ * @returns {string}
+ */
+function withLegacyQuerystring(url) {
+  const queryStart = url.indexOf('?');
+  if (queryStart === -1 || queryStart === url.length - 1) return url;
+  const qs = querystring.parse(url.slice(queryStart + 1));
+  return `${url.slice(0, queryStart)}?${querystring.stringify(qs)}`;
+}
+
+/**
+ * @param {string|undefined|null} algorithm - HMAC_SHA1 (default) or HMAC_SHA256.
+ * @returns {'sha1'|'sha256'|null}
+ */
+function twilioHashName(algorithm) {
+  if (!algorithm || String(algorithm).toUpperCase() === 'HMAC_SHA1') return 'sha1';
+  if (String(algorithm).toUpperCase() === 'HMAC_SHA256') return 'sha256';
+  return null;
+}
+
+/**
+ * Reads `X-Twilio-Webhooks-Signature-Settings`.
+ *
+ * @param {string|undefined} header - e.g. `key=webhooks_sharedkey_x,algorithm=HMAC_SHA256`
+ * @returns {{keyId: string|null, algorithm: string}}
+ */
+function twilioSignatureSettings(header) {
+  const out = { keyId: null, algorithm: 'HMAC_SHA1' };
+  for (const part of String(header || '').split(',')) {
+    const at = part.indexOf('=');
+    if (at === -1) continue;
+    const name = part.slice(0, at).trim();
+    const value = part.slice(at + 1).trim();
+    if (name === 'algorithm' && value) out.algorithm = value;
+    if (name === 'key' && value) out.keyId = value;
+  }
+  return out;
+}
+
 /**
  * @param {string} url - The exact public URL Twilio called (with query string).
- * @param {Record<string, string|string[]>} params - Parsed form fields.
- * @param {string} authToken
+ * @param {Record<string, string|string[]>} params - Parsed form fields (repeated fields as arrays).
+ * @param {string} secret - Auth token or shared key secret.
+ * @param {string} [algorithm] - HMAC_SHA1 (default) or HMAC_SHA256.
  * @returns {string} Base64 signature.
  */
-function signTwilio(url, params, authToken) {
+function signTwilio(url, params, secret, algorithm) {
+  const hashName = twilioHashName(algorithm);
+  if (!hashName) throw new Error('Unsupported Twilio signature algorithm');
   const data = Object.keys(params || {})
     .sort()
     .reduce((acc, key) => {
       const value = params[key];
-      const values = Array.isArray(value) ? [...value].sort() : [value];
+      const values = Array.isArray(value) ? [...new Set(value)].sort() : [value];
       return acc + values.map((v) => `${key}${v ?? ''}`).join('');
     }, String(url));
-  return crypto.createHmac('sha1', String(authToken)).update(Buffer.from(data, 'utf8')).digest('base64');
+  return crypto.createHmac(hashName, String(secret)).update(Buffer.from(data, 'utf8')).digest('base64');
 }
 
 /**
- * @param {string} url
- * @param {Record<string, string|string[]>} params
+ * Validates a Twilio webhook like the official validator.
+ *
+ * @param {string} url - Public URL with query string.
+ * @param {Record<string, string|string[]>} params - Form fields; ignored for JSON bodies (`bodySHA256` in the URL).
  * @param {string|undefined} header - X-Twilio-Signature
- * @param {string} authToken
+ * @param {string|{authToken: string, keys?: Record<string, string>, settings?: string, rawBody?: Buffer}} credentials -
+ *   The auth token, or the auth token plus shared webhook keys (id → secret), the
+ *   X-Twilio-Webhooks-Signature-Settings header and the raw body (JSON requests).
  * @returns {boolean}
  */
-function verifyTwilio(url, params, header, authToken) {
-  if (!authToken || typeof header !== 'string') return false;
-  return timingSafe(signTwilio(url, params, authToken), header);
+function verifyTwilio(url, params, header, credentials) {
+  const creds = typeof credentials === 'string' ? { authToken: credentials } : credentials || {};
+  if (typeof header !== 'string' || !header) return false;
+  const settings = twilioSignatureSettings(creds.settings);
+  if (!twilioHashName(settings.algorithm)) return false;
+  let secret = creds.authToken;
+  if (creds.settings) {
+    // A shared key signed it: only that key's secret is accepted.
+    secret = settings.keyId && creds.keys ? creds.keys[settings.keyId] : null;
+  }
+  if (!secret) return false;
+  const raw = String(url);
+  let fields = params || {};
+  if (raw.includes('bodySHA256')) {
+    let expectedHash;
+    try {
+      expectedHash = new URL(raw).searchParams.get('bodySHA256') || '';
+    } catch {
+      return false;
+    }
+    const body = Buffer.isBuffer(creds.rawBody) ? creds.rawBody : Buffer.from(String(creds.rawBody ?? '{}'));
+    const actual = crypto.createHash('sha256').update(body).digest('hex');
+    if (!timingSafe(actual, expectedHash)) return false;
+    fields = {};
+  }
+  const check = (candidate) => timingSafe(signTwilio(candidate, fields, secret, settings.algorithm), header);
+  if ([removePort(raw), addPort(raw)].some(check)) return true;
+  let normalized;
+  try {
+    normalized = new URL(raw).toString();
+  } catch {
+    return false;
+  }
+  const without = removePort(normalized);
+  const withPort = addPort(normalized);
+  return [without, withPort, withLegacyQuerystring(without), withLegacyQuerystring(withPort)].some(check);
 }
 
 module.exports = {
@@ -152,4 +287,5 @@ module.exports = {
   verifySeven,
   signTwilio,
   verifyTwilio,
+  twilioSignatureSettings,
 };

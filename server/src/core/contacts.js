@@ -17,8 +17,13 @@ const { newId } = require('./context');
 const PHONE = 'contact-phone';
 const TELEGRAM = 'contact-telegram';
 const CHANNELS = ['whatsapp', 'rcs', 'telegram', 'sms'];
-/** A learned "not RCS capable" is trusted for this long (devices change). */
-const RCS_NOT_CAPABLE_MS = 30 * 86_400_000;
+/**
+ * A learned "not RCS capable" (Twilio 63036) is trusted for this long.
+ * 63036 also means "switched off" or "no internet connection"
+ * (https://www.twilio.com/docs/api/errors/63036), which pass, so the mark
+ * is short; RCS is tried again after 72 hours.
+ */
+const RCS_NOT_CAPABLE_MS = 72 * 3_600_000;
 
 /**
  * @param {import('./context').CoreContext} ctx

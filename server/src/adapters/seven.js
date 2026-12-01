@@ -70,6 +70,26 @@ const OPTED_OUT = new Set(['407004']);
 /** Return codes where the SMS may already have been sent. */
 const AMBIGUOUS = new Set(['402', '600']);
 
+/**
+ * SMS validity `ttl` in minutes (docs.seven.io/en/rest-api/endpoints/sms,
+ * read 2026-12-01: integer, minutes, default 2880; not in the OpenAPI).
+ * Only set when the deadline is shorter than the default; not every network
+ * honours it.
+ */
+const DEFAULT_TTL_MINUTES = 2880;
+
+/**
+ * @param {number|undefined} notAfter - Epoch ms.
+ * @param {number} now - Epoch ms.
+ * @returns {number|null}
+ */
+function ttlMinutes(notAfter, now) {
+  const left = Number(notAfter) - Number(now);
+  if (!Number.isFinite(left) || left <= 0) return null;
+  const minutes = Math.max(1, Math.ceil(left / 60_000));
+  return minutes < DEFAULT_TTL_MINUTES ? minutes : null;
+}
+
 /** Event types MessageGate registers: status reports and inbound SMS. */
 const HOOK_EVENTS = Object.freeze(['dlr', 'sms_mo']);
 
@@ -126,15 +146,20 @@ module.exports = {
   DLR_STATUS,
   MAX_TEXT,
   HOOK_EVENTS,
+  ttlMinutes,
 
   /**
-   * @param {{config: object, to: string, payload: {text: string}, messageId?: string, settings?: object, fetchImpl?: Function}} input
+   * @param {{config: object, to: string, payload: {text: string}, messageId?: string, notAfter?: number, now?: number, settings?: object, fetchImpl?: Function}} input
+   *   `notAfter` (epoch ms) sets the SMS validity `ttl` in minutes, so the
+   *   network drops a message that could not be delivered before the deadline.
    * @returns {Promise<{outcome: string, providerMessageId: string|null, code: string|null, retryAfterMs: number|null, accountProblem: boolean}>}
    */
-  async send({ config, to, payload, messageId, settings, fetchImpl }) {
+  async send({ config, to, payload, messageId, notAfter, now = Date.now(), settings, fetchImpl }) {
     const form = new URLSearchParams({ to, text: safeSlice(payload.text, MAX_TEXT) });
     if (config.senderId) form.set('from', config.senderId);
     if (messageId) form.set('foreign_id', String(messageId).slice(0, 64));
+    const ttl = ttlMinutes(notAfter, now);
+    if (ttl) form.set('ttl', String(ttl));
     const res = await request({
       url: `${settings?.baseUrl || DEFAULT_BASE}/api/sms`,
       headers: {

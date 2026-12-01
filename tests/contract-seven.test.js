@@ -93,6 +93,28 @@ test('seven contract: the SMS request uses documented form fields and the docume
   ok(validate(spec, schema, formToObject(spec, schema, req.form)), 'sms form');
   assert.equal(res.outcome, 'accepted');
   assert.equal(res.providerMessageId, '77149843739');
+
+  // S3: `ttl` (minutes) is on the SMS reference page but not in the
+  // OpenAPI (documented gap, docs/contract-tests.md); every other field is
+  // still checked against the spec.
+  const timed = capture();
+  timed.answer(200, answer);
+  await seven.send({
+    config,
+    to: TO,
+    payload: { text: 'Code 1234' },
+    messageId: 'k3j4h5g6f7d8s9a0q1w2e3r5',
+    notAfter: 1_800_000_000_000 + 10 * 60_000,
+    now: 1_800_000_000_000,
+    fetchImpl: timed.fetchImpl,
+  });
+  const form = timed.requests[0].form;
+  assert.equal(form.get('ttl'), '10');
+  form.delete('ttl');
+  for (const key of form.keys()) assert.ok(props[key], `${key} is a documented field`);
+  ok(validate(spec, schema, formToObject(spec, schema, form)), 'sms form with ttl removed');
+  assert.equal(seven.ttlMinutes(1_800_000_000_000 + 3 * 86_400_000, 1_800_000_000_000), null, 'beyond the default');
+  assert.equal(seven.ttlMinutes(1_800_000_000_000 - 1, 1_800_000_000_000), null, 'deadline passed');
 });
 
 test('seven contract: balance and HLR follow the documented shapes', async () => {
@@ -201,6 +223,24 @@ test('seven contract: the official webhook examples are verified and processed',
   const inbound = (await core.inbound.list({})).results;
   assert.equal(inbound.length, 1, 'sms_mo stored');
   assert.equal(inbound[0].receivedAt, Number(hooks.examples.sms_mo.data.time) * 1000);
+
+  // S1: the documented DLR `timestamp` is Unix seconds with a fraction
+  // ("1629785280.3369"); a DELIVERED report with it sets the delivery time.
+  assert.match(hooks.examples.dlr.data.timestamp, /^\d{10}\.\d+$/);
+  const delivered = structuredClone(hooks.examples.dlr);
+  delivered.data.status = 'DELIVERED';
+  const rawDelivered = Buffer.from(JSON.stringify(delivered));
+  const res = await core.webhooks.seven(account, {
+    headers: sign(rawDelivered),
+    rawBody: rawDelivered,
+    body: delivered,
+    url,
+    method: 'POST',
+  });
+  assert.equal(res.status, 200);
+  const row = await core.outbox.getRow(sent.row.document_id);
+  assert.equal(row.status, 'delivered');
+  assert.equal(Number(row.delivered_at), Math.round(Number(hooks.examples.dlr.data.timestamp) * 1000));
 });
 
 test('seven contract: webhook management uses the documented hooks operations (issue #17)', async () => {

@@ -24,13 +24,17 @@
 const crypto = require('crypto');
 const { T } = require('../store/schema');
 const { affected, acquireLease, hit } = require('../store/coordination');
-const { seal, tryOpen, logRef } = require('../utils/crypto');
+const { seal, tryOpen, logRef, hashValue } = require('../utils/crypto');
 const { MessageGateError } = require('../utils/errors');
 const { newId, parseJson } = require('./context');
 
 const PAYLOAD = 'message-payload';
 const TERMINAL = new Set(['delivered', 'read', 'failed', 'expired', 'discarded']);
 const RANK = { queued: 0, uncertain: 1, held: 2, sent: 3, delivered: 4, read: 5 };
+/** Default per-account send rate when the account sets none (Telegram: ~30 messages per second per bot). */
+const DEFAULT_PER_SECOND = Object.freeze({ telegram: 30 });
+/** Telegram: "avoid sending more than one message per second" to a single chat. */
+const TELEGRAM_PER_CHAT_PER_SECOND = 1;
 
 /**
  * @param {import('./context').CoreContext} ctx
@@ -270,16 +274,28 @@ function createOutbox(ctx, deps) {
     }
 
     // Per-account rate limit (shared by all processes): defer without
-    // spending an attempt when the account is at its limit.
+    // spending an attempt when the account is at its limit. Telegram
+    // accounts default to 30 messages per second and every Telegram chat
+    // to 1 per second (https://core.telegram.org/bots/faq, "My bot is
+    // hitting limits").
     const first = accounts[0];
     const limits = parseJson(first.limits, {});
-    if (limits.perSecond) {
-      const second = Math.floor(now / 1000);
+    const second = Math.floor(now / 1000);
+    const defer = async () => {
+      await fenced(row, { phase: 'queued', next_attempt_at: now + 1_000, lease_token: null, lease_until: null });
+      return 'queued';
+    };
+    if (row.channel === 'telegram') {
+      const chat = row.contact_id
+        ? `c${row.contact_id}`
+        : hashValue(String(sealed.to || ''), 'tg-rate', ctx.encryptionKey).slice(0, 24);
+      const perChat = await hit(ctx.knex, `rate:tgchat:${chat}:${second}`, 2_000, 1, now);
+      if (perChat > TELEGRAM_PER_CHAT_PER_SECOND) return defer();
+    }
+    const perSecond = limits.perSecond || DEFAULT_PER_SECOND[first.provider] || null;
+    if (perSecond) {
       const hits = await hit(ctx.knex, `rate:${first.id}:${second}`, 2_000, 1, now);
-      if (hits > limits.perSecond) {
-        await fenced(row, { phase: 'queued', next_attempt_at: now + 1_000, lease_token: null, lease_until: null });
-        return 'queued';
-      }
+      if (hits > perSecond) return defer();
     }
 
     const attempt = Number(row.attempts) + 1;
@@ -303,6 +319,8 @@ function createOutbox(ctx, deps) {
           payload: sealed.payload,
           channel: row.channel,
           messageId: row.document_id,
+          notAfter: Number(row.not_after),
+          now,
           statusCallbackUrl,
           settings,
           fetchImpl: ctx.fetchImpl,

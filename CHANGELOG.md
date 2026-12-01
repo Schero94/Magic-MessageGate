@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+Release type: patch (`fix:`). No breaking change.
+
+### Fixed
+
+* **Twilio webhook signatures** are checked like Twilio's official validator (ported from twilio-node, no new dependency): the URL with and without the default port, repeated form fields with every value, `bodySHA256` for JSON bodies, and shared webhook keys (`X-Twilio-Webhooks-Signature-Settings`, HMAC-SHA256 or SHA1). Twilio accounts have two new optional fields for the shared key ID and secret.
+* Twilio inbound webhooks get an empty TwiML `<Response/>` (`text/xml`) instead of a plain `OK`.
+* Twilio error 63036 marks a number "not RCS capable" for 72 hours instead of 30 days: Twilio also uses it for a phone that is off or offline.
+* With "Let Twilio fall back to SMS" on, RCS attachments larger than 5 MB (the MMS limit) are refused before sending.
+* seven.io delivery reports: the `timestamp` (now Unix seconds with a fraction, `"1629785280.3369"`) sets the status time again; the old `YYYY-MM-DD hh:mm:ss` format is still read.
+* seven.io SMS carry `ttl` (validity in minutes) when the message deadline is shorter than seven.io's 48-hour default, so the network drops an SMS that could not be delivered in time.
+* Telegram is paced as the Bot FAQ asks: one message per second per chat and 30 per second per bot by default (an account `perSecond` limit overrides the bot default).
+* Contract tests pin the seven.io OpenAPI at `adc5f23` and use the current webhook examples.
+
 ## [1.3.2](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.3.1...messagegate-v1.3.2) (2026-12-01)
 
 

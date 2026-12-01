@@ -15,15 +15,30 @@ const { hit } = require('../store/coordination');
 const PROVIDERS = new Set(['meta', 'telegram', 'seven', 'twilio']);
 
 /**
+ * Form fields with repeated names kept as arrays (Twilio signs every value).
+ *
+ * @param {string} text
+ * @returns {Record<string, string|string[]>}
+ */
+function parseForm(text) {
+  const out = {};
+  for (const [key, value] of new URLSearchParams(text)) {
+    if (!Object.prototype.hasOwnProperty.call(out, key)) out[key] = value;
+    else out[key] = [].concat(out[key], value);
+  }
+  return out;
+}
+
+/**
  * @param {object} ctx
- * @returns {{json: any, form: Record<string,string>}}
+ * @returns {{json: any, form: Record<string,string|string[]>}}
  */
 function parseBody(ctx) {
   const raw = ctx.state.messagegateRaw;
   const type = ctx.state.messagegateContentType || '';
   if (!Buffer.isBuffer(raw) || raw.length === 0) return { json: null, form: {} };
   if (type.includes('application/x-www-form-urlencoded')) {
-    return { json: null, form: Object.fromEntries(new URLSearchParams(raw.toString('utf8'))) };
+    return { json: null, form: parseForm(raw.toString('utf8')) };
   }
   try {
     return { json: JSON.parse(raw.toString('utf8')), form: {} };
@@ -80,9 +95,15 @@ module.exports = ({ strapi }) => ({
       else if (provider === 'telegram') result = await core.webhooks.telegram(account, { headers, body: json });
       else if (provider === 'seven')
         result = await core.webhooks.seven(account, { headers, rawBody, body: json, url, method: 'POST' });
-      else result = await core.webhooks.twilio(account, { headers, params: form, url });
+      else result = await core.webhooks.twilio(account, { headers, params: form, url, rawBody });
       ctx.status = result.status;
-      ctx.body = result.status === 200 ? 'OK' : '';
+      if (provider === 'twilio' && result.status === 200) {
+        // Twilio reads the answer to an inbound message as TwiML; an empty
+        // <Response/> means "no reply" (a plain "OK" logs error 12300).
+        // https://www.twilio.com/docs/messaging/twiml
+        ctx.type = 'text/xml';
+        ctx.body = '<?xml version="1.0" encoding="UTF-8"?><Response/>';
+      } else ctx.body = result.status === 200 ? 'OK' : '';
     } catch (error) {
       strapi.log.error(`[magic-messagegate] webhook ${provider} failed: ${error?.name || 'Error'}`);
       // 500 lets the provider retry; the event key was released.
