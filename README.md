@@ -129,7 +129,7 @@ What the account owner sets up once at Meta:
 
 Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 
-- **Connect with Meta (Embedded Signup).** Opens Meta's own window. Choose a new number, or choose the WhatsApp Business App and scan the QR code with the app. MessageGate exchanges the code for a token on the server and subscribes your app to the number. Server config:
+- **Connect with Meta (Embedded Signup).** Opens Meta's own window (Embedded Signup v5; v2 and v3 ended on 2026-10-15). Choose a new number, or choose the WhatsApp Business App and scan the QR code with the app. MessageGate exchanges the code for a token on the server (Meta's code is valid for 5 minutes) and subscribes your app to the number. Server config:
 
   ```js
   config: {
@@ -147,6 +147,8 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
   ```
 
   In the Meta app, set the webhook callback URL to `https://<your-cms>/api/magic-messagegate/webhooks/meta/app` with the same verify token, and subscribe to the `messages`, `message_template_status_update` and `user_preferences` fields.
+
+  For WhatsApp Business App numbers (coexistence), Meta also asks for the fields `account_update`, `history`, `smb_app_state_sync` and `smb_message_echoes` ([onboarding Business App users](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md)). MessageGate answers them with 200 but does not import the synced history, contacts or echoes yet; messages the owner sends from the app do not appear in the inbox. A coexistence number sends at most 20 messages per second, so MessageGate sets the account's rate limit to 20 per second.
 
   Strapi's content security policy blocks Meta's script by default. Allow it in `config/middlewares.js`:
 
@@ -223,6 +225,9 @@ await messages.send({
   notAfter: new Date(Date.now() + 10 * 60_000),
   idempotencyKey: `login-${sessionId}`,
 });
+// On WhatsApp, authentication templates use Meta's preset text: create them in
+// WhatsApp Manager, run "Sync templates", and pass the code (at most 15
+// characters) as variable `1`. MessageGate puts it into the body and the OTP button.
 
 const detail = await messages.get(id); // status, timeline, fallbacks
 ```
@@ -369,7 +374,7 @@ Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allo
 | `rateLimits.downloadPerMinute`            | `60`                      | Signed file downloads per IP                                          |
 | `providers.mode`                          | `live`                    | `sandbox`: in-process fake providers for tests (see below)            |
 | `outgoingWebhooks.allowPrivateHosts`      | `false`                   | Development only: allow a local outgoing webhook receiver             |
-| `providers.meta.graphVersion`             | built in                  | Pin a Graph API version, for example `v23.0`                          |
+| `providers.meta.graphVersion`             | `v26.0`                   | Pin a Graph API version, for example `v25.0`                          |
 | `providers.meta.embeddedSignup`           | none                      | `appId`, `configId`, `appSecret`, `verifyToken` for Connect with Meta |
 | `providers.<name>.timeoutMs`              | built in                  | Request timeout per provider (100 to 60000)                           |
 

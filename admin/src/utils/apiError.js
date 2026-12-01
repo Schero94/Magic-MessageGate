@@ -66,6 +66,11 @@ export function errorMessage(t, error) {
       );
     case 'MARKETING_STOPPED':
       return t('error.MARKETING_STOPPED', 'The contact stopped WhatsApp marketing messages from this business.');
+    case 'AUTH_TEMPLATE_FROM_META':
+      return t(
+        'error.AUTH_TEMPLATE_FROM_META',
+        'WhatsApp authentication templates are created in WhatsApp Manager and imported with "Sync templates".'
+      );
     case 'ATTACHMENT_NOT_FOUND':
       return t('error.ATTACHMENT_NOT_FOUND', 'The attachment file does not exist.');
     case 'ATTACHMENT_TYPE_NOT_ALLOWED':

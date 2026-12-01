@@ -42,6 +42,10 @@ const CODES = Object.freeze({
     message: 'Authentication templates need the phone number; the contact is only known by its WhatsApp user ID',
   },
   MARKETING_STOPPED: { status: 409, message: 'The contact stopped WhatsApp marketing messages from this business' },
+  AUTH_TEMPLATE_FROM_META: {
+    status: 409,
+    message: 'WhatsApp authentication templates are created in WhatsApp Manager and imported with a template sync',
+  },
   ATTACHMENT_NOT_FOUND: { status: 404, message: 'The attachment file does not exist' },
   ATTACHMENT_TYPE_NOT_ALLOWED: { status: 400, message: 'This file type cannot be sent' },
   ATTACHMENT_TYPE_MISMATCH: { status: 400, message: 'The file content does not match its type or name' },

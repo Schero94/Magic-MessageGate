@@ -8,7 +8,7 @@
 * WhatsApp users without a phone number, plus WhatsApp fixes ([#34](https://github.com/Schero94/Magic-MessageGate/issues/34)) ([1a84d5e](https://github.com/Schero94/Magic-MessageGate/commit/1a84d5ea872dc6823c6eb76da0721b6e74f422c2))
 
 
-Release type: minor (`feat:`, WhatsApp business-scoped user IDs). No breaking change; the schema change is additive.
+Release type: minor (`feat:`, WhatsApp business-scoped user IDs, plus the `fix:` changes below). No breaking change; the schema change is additive.
 
 ### Added
 
@@ -26,10 +26,18 @@ Release type: minor (`feat:`, WhatsApp business-scoped user IDs). No breaking ch
 * Reply buttons need unique ids and titles (`INVALID_REQUEST`, field `buttons`).
 * Meta retries webhooks for 7 days (not 36 hours): `retention.receiptDays` is at least 7. Stored settings with fewer days are raised to 7 when read.
 * Signature-valid Meta webhook POSTs no longer count against `rateLimits.webhookPerMinute`, so a busy number is not answered with 429.
+* **Embedded Signup v5.** Embedded Signup v2 and v3 reached their end of life on 2026-10-15. The wizard now launches v5 (`extras: { version: 'v5' }`; WhatsApp Business App onboarding is on by default, so `featureType` and `sessionInfoVersion` are no longer sent) and reads the WhatsApp Business Account id from v5's `messaging_account_ids` as well as v4's `waba_id`.
+* **Graph API v26.0.** The default Graph API version moved from v23.0 to v26.0 (newest; v23.0 ends on 2027-10-08), for the server and for `FB.init`. Pin another version with `providers.meta.graphVersion`. MessageGate never read the `conversation` object that v24.0 removed from status webhooks. Meta's official OpenAPI still covers only v23.0; the contract tests keep it (see `docs/contract-tests.md`).
+* **WhatsApp authentication templates.** Meta presets their text (security recommendation, code expiry, one OTP button), so a template built in the editor was always rejected. The editor no longer offers the category for WhatsApp (`AUTH_TEMPLATE_FROM_META`); "Sync templates" imports authentication templates from WhatsApp Manager, and sending puts the code (at most 15 characters) into the body and the OTP button, as Meta documents.
+* Coexistence (WhatsApp Business App) numbers connected through Embedded Signup get a rate limit of 20 messages per second, Meta's fixed throughput for them. The README lists the extra webhook fields Meta asks for (`account_update`, `history`, `smb_app_state_sync`, `smb_message_echoes`).
+* The Embedded Signup code is valid for 5 minutes, not 30 seconds (comments). Links to Meta's coexistence guide point to its current address.
 
 ### Migration
 
 Nothing to do. On start, MessageGate adds the columns `wa_user_hash`, `wa_user_sealed`, `wa_username_sealed`, `wa_inbound_at` and `wa_marketing_stop_at` to `mg_contacts` and the table `mg_wa_windows` (schema version 3), and copies the last inbound WhatsApp time of existing contacts so open windows stay open. Optionally subscribe the Meta app to `user_preferences`.
+* An app that pinned `providers.meta.graphVersion` keeps its version. Apps without a pin call v26.0 after the update.
+* WhatsApp `AUTHENTICATION` templates created in the editor by earlier versions (Meta rejected them) can no longer be submitted or edited; delete them, create the template in WhatsApp Manager and run "Sync templates" on the account.
+
 
 ## [1.3.2](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.3.1...messagegate-v1.3.2) (2026-12-01)
 

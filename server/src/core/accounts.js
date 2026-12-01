@@ -158,6 +158,9 @@ const baseSchema = z
 /**
  * @param {import('./context').CoreContext} ctx
  */
+/** Throughput of a WhatsApp Business App number that also uses the Cloud API (coexistence). */
+const COEXISTENCE_PER_SECOND = 20;
+
 function createAccounts(ctx) {
   // An unreadable config (changed encryption key) reads as empty: the account
   // shows its secrets as unset and must be re-entered.
@@ -633,11 +636,14 @@ function createAccounts(ctx) {
     },
 
     /**
-     * Completes Meta Embedded Signup on the server: exchanges the 30-second
-     * code for a business token, subscribes the app to the WABA, registers a
+     * Completes Meta Embedded Signup on the server: exchanges the code
+     * (valid for 5 minutes, Embedded Signup implementation guide) for a
+     * business token, subscribes the app to the WABA, registers a
      * new number (random two-step PIN, stored encrypted) or, for a WhatsApp
      * Business App number (Coexistence), skips registration and starts the
-     * one-time contacts and history syncs. The app secret never leaves the
+     * one-time contacts and history syncs; such a number sends at most 20
+     * messages per second (Meta: coexistence numbers are fixed at 20 mps),
+     * so its account gets `limits.perSecond: 20`. The app secret never leaves the
      * server: it comes from the plugin config.
      *
      * @param {object} input - See embeddedSignupSchema.
@@ -714,6 +720,8 @@ function createAccounts(ctx) {
         name: data.name,
         isDefault: data.isDefault,
         config,
+        // https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users
+        ...(coexistence ? { limits: { perSecond: COEXISTENCE_PER_SECOND } } : {}),
       });
       return { account, steps };
     },
@@ -779,4 +787,4 @@ function createAccounts(ctx) {
   return api;
 }
 
-module.exports = { createAccounts, PROVIDER_CONFIG };
+module.exports = { createAccounts, PROVIDER_CONFIG, COEXISTENCE_PER_SECOND };

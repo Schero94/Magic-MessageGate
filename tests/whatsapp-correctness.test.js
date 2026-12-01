@@ -168,13 +168,33 @@ test('M1: authentication templates need a phone number (PHONE_REQUIRED)', async 
   const account = await waRow(core);
   await metaHook(core, account, usernameText('wamid.U6', 'Hallo', { at: core.clock.t }));
   const contact = await core.knex(T.contacts).where('wa_user_hash', core.contacts.waUserHash(BSUID)).first();
-  await approvedTemplate(core, 'login_code', 'AUTHENTICATION');
+  // WhatsApp authentication templates come from Meta through "Sync templates".
+  fake.queue('meta.templates', {
+    status: 200,
+    json: {
+      data: [
+        {
+          id: '7001',
+          name: 'login_code',
+          language: 'de',
+          status: 'APPROVED',
+          category: 'AUTHENTICATION',
+          components: [
+            { type: 'BODY', text: '*{{1}}* ist dein Code.' },
+            { type: 'BUTTONS', buttons: [{ type: 'OTP', otp_type: 'COPY_CODE', text: 'Kopieren' }] },
+          ],
+        },
+      ],
+      paging: {},
+    },
+  });
+  assert.equal((await core.templates.syncFromMeta(core.wa.id)).imported, 1);
   const plan = await core.sender.preview({
     contactId: contact.document_id,
     channel: 'whatsapp',
     template: 'login_code',
     language: 'de',
-    variables: { name: '123456' },
+    variables: { 1: '123456' },
     transactional: true,
   });
   assert.equal(plan.valid, false);
@@ -287,7 +307,7 @@ test('M3: listTemplates keeps unknown statuses unknown and sync does not overwri
     },
   });
   const result = await core.templates.syncFromMeta(core.wa.id);
-  assert.deepEqual(result, { updated: 0, unknown: 1 });
+  assert.deepEqual(result, { updated: 0, unknown: 1, imported: 0 });
   const tpl = await core.knex(T.templates).where({ channel: 'whatsapp', key: 'order_shipped' }).first();
   assert.equal(tpl.approval_status, 'APPROVED', 'not reset to PENDING');
 });

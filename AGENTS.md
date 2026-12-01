@@ -429,6 +429,7 @@ strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
 | `PAYLOAD_PURGED`              | 409  | the message content was already removed by retention                                 |
 | `LOOKUP_DISABLED`             | 409  | paid lookup (Twilio or HLR) not configured                                           |
 | `EMBEDDED_SIGNUP_DISABLED`    | 409  | Meta Embedded Signup not configured on the server                                    |
+| `AUTH_TEMPLATE_FROM_META`     | 409  | WhatsApp authentication templates come from WhatsApp Manager ("Sync templates")      |
 | `RATE_LIMITED`                | 429  | too many requests                                                                    |
 | `LOOKUP_BUDGET_EXCEEDED`      | 429  | monthly lookup budget used up                                                        |
 | `PROVIDER_ERROR`              | 502  | the provider rejected an admin action (template submit, sample upload, account test) |
