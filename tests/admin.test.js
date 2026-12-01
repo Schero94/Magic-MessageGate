@@ -398,3 +398,28 @@ test('reasons: every provider error code MessageGate classifies has a plain-lang
   const missing = codes.filter((code) => !reasonText(t, code));
   assert.deepEqual(missing, [], 'codes without an explanation');
 });
+
+test('providers: Twilio asks for the sender first and keeps rarely needed keys under "Advanced settings"', async () => {
+  const pr = await load('utils/providers.mjs');
+  for (const channel of ['sms', 'rcs']) {
+    const fields = pr.fieldsFor('twilio', channel);
+    const names = fields.map((f) => f.name);
+    const advanced = fields.filter((f) => f.advanced).map((f) => f.name);
+    assert.deepEqual(advanced, ['apiKeySid', 'apiKeySecret', 'webhookKeyId', 'webhookKeySecret']);
+    assert.ok(
+      fields.every((f) => !f.advanced || !f.required),
+      'advanced fields are optional'
+    );
+    assert.ok(
+      names.indexOf('messagingServiceSid') < names.indexOf('apiKeySid'),
+      `${channel}: the sender comes before the optional keys`
+    );
+  }
+  const fields = pr.fieldsFor('twilio', 'sms');
+  assert.equal(pr.advancedOpen(fields, {}), false, 'collapsed for a new account');
+  assert.equal(pr.advancedOpen(fields, { webhookKeyId: 'webhooks_sharedkey_x' }), true, 'open when a value is set');
+  assert.equal(pr.advancedOpen(fields, {}, { apiKeySecret: true }), true, 'open when a secret is stored');
+  assert.equal(pr.advancedOpen(fields, {}, {}, { webhookKeySecret: 'invalid' }), true, 'open when it holds an error');
+  assert.equal(pr.advancedOpen(fields, {}, {}, { accountSid: 'required' }), false, 'other errors keep it closed');
+  assert.equal(pr.advancedOpen(pr.fieldsFor('seven'), { apiKey: 'x' }), false, 'providers without advanced fields');
+});
