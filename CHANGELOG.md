@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.4.3](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.2...messagegate-v1.4.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* **admin:** name contacts that have no phone number ([#39](https://github.com/Schero94/Magic-MessageGate/issues/39)) ([f9f7fc2](https://github.com/Schero94/Magic-MessageGate/commit/f9f7fc27181a8febf4897b8ff6f7759742adc4a9))
+* **admin:** show account send rates and name the RCS 72-hour and MMS 5 MB rules ([#41](https://github.com/Schero94/Magic-MessageGate/issues/41)) ([64568b3](https://github.com/Schero94/Magic-MessageGate/commit/64568b39b477b7bfe9961da79ccc804eab948da0))
+* **admin:** show optional Twilio keys under "Advanced settings" ([#38](https://github.com/Schero94/Magic-MessageGate/issues/38)) ([f4e26ed](https://github.com/Schero94/Magic-MessageGate/commit/f4e26edcba070d44ad6d628fe052ee4f2571c9c8))
+* explain Meta template statuses and accept template webhooks in sandbox mode ([#40](https://github.com/Schero94/Magic-MessageGate/issues/40)) ([69ac0d7](https://github.com/Schero94/Magic-MessageGate/commit/69ac0d7a81c29f6e40e5aa2225ab75859b0eda38))
+
 ## [1.4.2](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.1...messagegate-v1.4.2) (2026-12-01)
 
 
