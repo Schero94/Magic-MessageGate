@@ -10,7 +10,7 @@ const assert = require('node:assert/strict');
 const { startFakeProviders } = require('../helpers/fake-providers');
 const { pgKnex, makeCore, CREDS, PHONE } = require('../helpers/core');
 const { memoryFiles } = require('../helpers/files');
-const { dropSchema, ensureSchema } = require('../../server/src/store/schema');
+const { dropSchema, ensureSchema, SCHEMA_VERSION } = require('../../server/src/store/schema');
 
 let fake;
 let knex;
@@ -30,7 +30,38 @@ test('schema: 1.0 tables gain the 1.1 columns; ensureSchema is safe in parallel'
   assert.ok(await knex.schema.hasColumn('mg_contacts', 'rcs_capability'));
   assert.ok(await knex.schema.hasTable('mg_inbound'));
   const version = await knex('mg_meta').where('meta_key', 'schema_version').first();
-  assert.equal(version.meta_value, '2');
+  assert.equal(version.meta_value, String(SCHEMA_VERSION));
+});
+
+test('schema: the 1.4 WhatsApp columns, window table and backfill work on PostgreSQL in parallel', async () => {
+  await ensureSchema(knex);
+  await knex.schema.alterTable('mg_contacts', (t) => {
+    t.dropIndex(['wa_user_hash'], 'mg_contacts_wa_user_idx');
+    for (const c of ['wa_user_hash', 'wa_user_sealed', 'wa_username_sealed', 'wa_inbound_at', 'wa_marketing_stop_at'])
+      t.dropColumn(c);
+  });
+  await knex.schema.dropTable('mg_wa_windows');
+  await knex('mg_meta').where('meta_key', 'schema_version').update({ meta_value: '2' });
+  await knex('mg_contacts').insert({
+    document_id: 'pgbackfill',
+    wa_reachability: 'unknown',
+    last_inbound_at: 1800000000000,
+    last_inbound_channel: 'whatsapp',
+    created_at: 1,
+    updated_at: 1,
+  });
+  await Promise.all([ensureSchema(knex), ensureSchema(pgKnex()), ensureSchema(pgKnex())]);
+  for (const c of ['wa_user_hash', 'wa_user_sealed', 'wa_username_sealed', 'wa_inbound_at', 'wa_marketing_stop_at'])
+    assert.ok(await knex.schema.hasColumn('mg_contacts', c), c);
+  assert.ok(await knex.schema.hasTable('mg_wa_windows'));
+  const row = await knex('mg_contacts').where('document_id', 'pgbackfill').first();
+  assert.equal(Number(row.wa_inbound_at), 1800000000000);
+  const core = await makeCore({ knex, providers: fake.providers });
+  const contact = await core.contacts.upsertByWhatsapp({ userId: 'DE.13491208655302741918', username: 'pg.user' });
+  await Promise.all([1, 2, 3].map((i) => core.contacts.touch(contact.id, 'inbound', 1800000000000 + i, 'whatsapp', 7)));
+  const windows = await knex('mg_wa_windows').where('contact_id', contact.id);
+  assert.equal(windows.length, 1);
+  assert.equal(Number(windows[0].last_inbound_at), 1800000000003);
 });
 
 test('inbound: 6 cores record the same webhook once and download the media once', async () => {

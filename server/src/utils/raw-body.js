@@ -3,13 +3,31 @@
 /**
  * Captures the exact request bytes of MessageGate webhooks before Strapi's
  * body parser runs; signatures (Meta, seven.io) are computed over the raw
- * body. Mounted with `strapi.server.use()` during `register`, which runs
+ * body (512 KB, Meta 4 MiB). Mounted with `strapi.server.use()` during `register`, which runs
  * before `strapi::body`. The content type is then swapped for a private one
  * so koa-body ignores the consumed stream; the original type is kept in
  * `ctx.state.messagegateContentType` for the handler.
  */
 
 const LIMIT_BYTES = 512 * 1024;
+/**
+ * Meta sends webhook payloads of "up to 3 MB"
+ * (https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview);
+ * 4 MiB leaves room whether that means 10^6 or 2^20 bytes.
+ */
+const META_LIMIT_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Body limit for a webhook path: Meta's own limit for `/webhooks/meta/…`,
+ * the default for every other provider.
+ *
+ * @param {string} rest - Path after the webhook prefix (`meta/<path>`).
+ * @param {number} limit - Default limit.
+ * @returns {number}
+ */
+function limitFor(rest, limit) {
+  return rest.startsWith('meta/') ? Math.max(limit, META_LIMIT_BYTES) : limit;
+}
 const PRIVATE_TYPE = 'application/x-magic-messagegate-webhook';
 
 /**
@@ -49,12 +67,14 @@ function readLimited(stream, limit) {
 }
 
 /**
- * @param {{pathPrefix: string, limit?: number}} options
+ * @param {{pathPrefix: string, limit?: number}} options - `limit` applies to
+ *   every provider but Meta, which gets at least META_LIMIT_BYTES.
  * @returns {(ctx: any, next: () => Promise<void>) => Promise<void>}
  */
-function createRawBodyMiddleware({ pathPrefix, limit = LIMIT_BYTES }) {
+function createRawBodyMiddleware({ pathPrefix, limit: defaultLimit = LIMIT_BYTES }) {
   return async (ctx, next) => {
     if (ctx.method !== 'POST' || typeof ctx.path !== 'string' || !ctx.path.startsWith(pathPrefix)) return next();
+    const limit = limitFor(ctx.path.slice(pathPrefix.length), defaultLimit);
     const declared = Number(ctx.get?.('content-length'));
     if (Number.isFinite(declared) && declared > limit) {
       ctx.status = 413;
@@ -74,4 +94,4 @@ function createRawBodyMiddleware({ pathPrefix, limit = LIMIT_BYTES }) {
   };
 }
 
-module.exports = { createRawBodyMiddleware, readLimited, LIMIT_BYTES, PRIVATE_TYPE };
+module.exports = { createRawBodyMiddleware, readLimited, limitFor, LIMIT_BYTES, META_LIMIT_BYTES, PRIVATE_TYPE };

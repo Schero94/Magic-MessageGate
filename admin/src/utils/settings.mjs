@@ -6,7 +6,8 @@ export const BOUNDS = {
   cacheDays: [1, 365],
   monthlyBudget: [0, 1_000_000],
   messageDays: [1, 3650],
-  receiptDays: [1, 90],
+  // Meta retries webhooks for up to 7 days.
+  receiptDays: [7, 90],
   linkTtlHours: [1, 720],
   retentionDays: [1, 3650],
   replyWindowHours: [1, 720],

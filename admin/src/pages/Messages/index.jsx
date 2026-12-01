@@ -249,7 +249,7 @@ export const MessagesPage = () => {
                 >
                   <Td>
                     <Typography textColor="neutral800" fontWeight="semiBold">
-                      {m.recipient?.phoneMasked || t('messages.erased', 'Erased contact')}
+                      {m.recipient?.phoneMasked || m.recipient?.waHandle || t('messages.erased', 'Erased contact')}
                     </Typography>
                   </Td>
                   <Td>

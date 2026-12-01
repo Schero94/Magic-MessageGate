@@ -146,7 +146,7 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
   },
   ```
 
-  In the Meta app, set the webhook callback URL to `https://<your-cms>/api/magic-messagegate/webhooks/meta/app` with the same verify token, and subscribe to the `messages` and `message_template_status_update` fields.
+  In the Meta app, set the webhook callback URL to `https://<your-cms>/api/magic-messagegate/webhooks/meta/app` with the same verify token, and subscribe to the `messages`, `message_template_status_update` and `user_preferences` fields.
 
   For WhatsApp Business App numbers (coexistence), Meta also asks for the fields `account_update`, `history`, `smb_app_state_sync` and `smb_message_echoes` ([onboarding Business App users](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md)). MessageGate answers them with 200 but does not import the synced history, contacts or echoes yet; messages the owner sends from the app do not appear in the inbox. A coexistence number sends at most 20 messages per second, so MessageGate sets the account's rate limit to 20 per second.
 
@@ -368,7 +368,7 @@ Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allo
 | `contentApi.allowUsersPermissions`        | `false`                   | Let users-permissions logins call the Content API                     |
 | `rateLimits.sendPerMinute`                | `120`                     | Content API sends per API token, shared by all processes              |
 | `rateLimits.lookupPerMinute`              | `30`                      | Content API lookups per caller                                        |
-| `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests per account                                          |
+| `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests per account (signature-valid Meta POSTs not counted) |
 | `rateLimits.adminWritePerMinute`          | `60`                      | Admin write actions per admin user                                    |
 | `rateLimits.inboundPerMinute`             | `300`                     | Content API reads of inbound messages and files per token             |
 | `rateLimits.downloadPerMinute`            | `60`                      | Signed file downloads per IP                                          |

@@ -164,7 +164,7 @@ export const ContactsPage = () => {
                   >
                     <Td>
                       <Typography fontWeight="semiBold" textColor="neutral800">
-                        {c.phoneMasked || t('contacts.unreadable', 'Unreadable')}
+                        {c.phoneMasked || c.waHandle || t('contacts.unreadable', 'Unreadable')}
                       </Typography>
                     </Td>
                     <Td>

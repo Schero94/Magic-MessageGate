@@ -405,3 +405,86 @@ test('meta contract: spec-valid webhooks are verified and processed', async () =
   const inbound = await core.inbound.list({});
   assert.equal(inbound.results.length, 2, 'text and button reply stored');
 });
+
+test('meta contract: system messages MessageGate applies validate against SystemMessage', async () => {
+  const system = flatten(spec, { $ref: '#/components/schemas/SystemMessage' }).properties.system;
+  assert.deepEqual(system.properties.type.enum, ['user_changed_number', 'user_changed_user_id']);
+  const payloads = [
+    {
+      body: 'User changed from 4915123456789 to 4917612345678',
+      type: 'user_changed_number',
+      wa_id: '4917612345678',
+      user_id: 'DE.13491208655302741918',
+      previous_user_id: 'DE.13491208655302741918',
+    },
+    {
+      body: 'User changed from DE.13491208655302741918 to DE.99991208655302741000',
+      type: 'user_changed_user_id',
+      user_id: 'DE.99991208655302741000',
+      previous_user_id: 'DE.13491208655302741918',
+    },
+  ];
+  const core = await makeCore();
+  await addAccount(core, 'meta');
+  const [row] = await core.accounts.forChannel('whatsapp');
+  const contact = await core.contacts.upsertByWhatsapp({
+    phone: '4915123456789',
+    userId: 'DE.13491208655302741918',
+  });
+  for (const [i, value] of payloads.entries()) {
+    ok(validate(spec, system, value, '$.system'), `system ${value.type}`);
+    const body = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: CREDS.meta.wabaId,
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                messaging_product: 'whatsapp',
+                metadata: { display_phone_number: '15550000000', phone_number_id: CREDS.meta.phoneNumberId },
+                messages: [
+                  {
+                    ...(i === 0 ? { from: '4915123456789' } : {}),
+                    id: `wamid.SYS${i}`,
+                    timestamp: '1800000000',
+                    type: 'system',
+                    system: value,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const raw = Buffer.from(JSON.stringify(body));
+    const headers = { 'x-hub-signature-256': signMeta(raw, CREDS.meta.appSecret) };
+    assert.equal((await core.webhooks.meta(row, { headers, rawBody: raw, body })).status, 200);
+  }
+  const updated = await core.contacts.getRowById(contact.id);
+  assert.equal(core.contacts.phoneOf(updated), '+4917612345678');
+  assert.equal(core.contacts.waUserIdOf(updated), 'DE.99991208655302741000');
+});
+
+/**
+ * Sending to a BSUID uses `recipient` instead of `to` (Meta's BSUID guide,
+ * July 2026). The pinned v23 spec still requires `to` in
+ * BaseMessageProperties (documented gap, docs/contract-tests.md): the body
+ * is validated with `to` put back, so every other field is still checked.
+ */
+test('meta contract: a BSUID send body is a valid Message apart from the documented recipient gap', () => {
+  const bsuid = 'DE.13491208655302741918';
+  for (const payload of [
+    { kind: 'text', text: 'Hallo' },
+    { kind: 'buttons', text: 'Frage?', buttons: [{ id: 'yes', title: 'Ja' }] },
+    { kind: 'template', name: 'order_shipped', language: 'de', components: [] },
+  ]) {
+    const body = meta.buildBody(bsuid, payload);
+    assert.equal(body.recipient, bsuid);
+    assert.equal(body.to, undefined);
+    const { recipient, ...rest } = body;
+    ok(validate(spec, { $ref: '#/components/schemas/Message' }, { ...rest, to: recipient }), payload.kind);
+  }
+});
