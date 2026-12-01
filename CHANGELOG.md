@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+# [1.4.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.3.2...messagegate-v1.4.0) (2026-12-01)
+
+
+### Features
+
+* WhatsApp users without a phone number, plus WhatsApp fixes ([#34](https://github.com/Schero94/Magic-MessageGate/issues/34)) ([1a84d5e](https://github.com/Schero94/Magic-MessageGate/commit/1a84d5ea872dc6823c6eb76da0721b6e74f422c2))
+
 
 Release type: minor (`feat:`, WhatsApp business-scoped user IDs). No breaking change; the schema change is additive.
 
