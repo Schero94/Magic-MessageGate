@@ -19,8 +19,13 @@ const TELEGRAM = 'contact-telegram';
 const WA_USER = 'contact-wa-user';
 const WA_USERNAME = 'contact-wa-username';
 const CHANNELS = ['whatsapp', 'rcs', 'telegram', 'sms'];
-/** A learned "not RCS capable" is trusted for this long (devices change). */
-const RCS_NOT_CAPABLE_MS = 30 * 86_400_000;
+/**
+ * A learned "not RCS capable" (Twilio 63036) is trusted for this long.
+ * 63036 also means "switched off" or "no internet connection"
+ * (https://www.twilio.com/docs/api/errors/63036), which pass, so the mark
+ * is short; RCS is tried again after 72 hours.
+ */
+const RCS_NOT_CAPABLE_MS = 72 * 3_600_000;
 /**
  * A learned "not reachable on WhatsApp" (error 131026) is trusted for this
  * long. 131026 has several causes that end (old app, unaccepted terms, a

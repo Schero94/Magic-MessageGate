@@ -177,6 +177,8 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 2. Paste the token in **Accounts → Connect a channel → Telegram**. MessageGate registers the webhook with a secret token.
 3. A bot can't message someone by phone number. People link their chat through a one-time link (`https://t.me/<your_bot>?start=…`, valid for 30 minutes) that you create in **Contacts** or from code with `service('telegram').createLink(contactId)`.
 
+MessageGate paces Telegram like the [Bot FAQ](https://core.telegram.org/bots/faq) asks: at most one message per second to a chat and 30 per second per bot (set a different `perSecond` limit on the account if your bot has paid broadcasts). Messages over the limit wait a second; they do not count as a failed attempt.
+
 ### SMS (seven.io or Twilio)
 
 - **seven.io**: API key, signing key for status reports, sender ID. The same account can run the paid HLR check.
@@ -185,7 +187,7 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 Copy the webhook URL shown for the account into the provider's status and inbound settings so delivery receipts and replies arrive.
 
 - **seven.io**: **Test connection** registers the webhook for you through seven.io's [hooks API](https://docs.seven.io/en/rest-api/endpoints/webhooks): one hook each for `dlr` (status reports) and `sms_mo` (inbound SMS), request method **JSON**, pointing at the account's webhook URL. It needs a public https `server.url`. Existing hooks are read first, so testing again creates no duplicates, and hooks MessageGate did not create are never changed or deleted. The account card shows the result; **Remove webhook** deletes only the hooks MessageGate created (deleting the account does the same). seven.io signs webhooks with the account's signing key (Developer → API settings), so enter it in MessageGate as well. A hook added by hand must also use the request method JSON: seven.io's default sends form fields, which MessageGate ignores (the Strapi log then says so, and the account card warns about a non-JSON hook for its URL). SMS texts are cut at 1520 characters, seven.io's limit.
-- **Twilio**: set the URL as the status callback and the incoming-message webhook of the number or Messaging Service. With Advanced Opt-Out, a `STOP` reply revokes consent even when the keyword is not in MessageGate's own list, and Twilio error 21610 (recipient unsubscribed) does the same.
+- **Twilio**: set the URL as the status callback and the incoming-message webhook of the number or Messaging Service. With Advanced Opt-Out, a `STOP` reply revokes consent even when the keyword is not in MessageGate's own list, and Twilio error 21610 (recipient unsubscribed) does the same. MessageGate answers inbound messages with an empty TwiML `<Response/>` (no automatic reply). Signatures are checked like Twilio's own validator (URL with and without the port, repeated form fields, `bodySHA256` for JSON bodies); if you sign webhooks with a shared key instead of the auth token, enter its ID and secret in the optional "Webhook signing key" fields (HMAC-SHA256 or SHA1, read from `X-Twilio-Webhooks-Signature-Settings`).
 
 Webhook URLs and file links follow `api.rest.prefix` from `config/api` (default `/api`).
 
@@ -196,7 +198,7 @@ Webhook URLs and file links follow `api.rest.prefix` from `config/api` (default 
 3. Set the account's webhook URL as the Messaging Service's status callback and incoming-message URL.
 4. Grant `rcs` consent for contacts like for the other channels. Plain RCS text templates work at once; rich cards with a title, image and buttons need **Create on Twilio** in the template editor.
 
-Twilio offers no "can this number receive RCS" check. MessageGate tries RCS and remembers error 63036 (not RCS capable) for 30 days.
+Twilio offers no "can this number receive RCS" check. MessageGate tries RCS and remembers error 63036 for 72 hours: Twilio uses it for a phone that is off or offline as well as for one without RCS, so it is often temporary. With "Let Twilio fall back to SMS" on, attachments must stay under 5 MB, the MMS limit.
 
 ## Sending messages
 

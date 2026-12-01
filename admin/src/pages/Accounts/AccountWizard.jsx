@@ -87,6 +87,17 @@ const fieldTexts = (t) => ({
     label: t('accounts.field.apiKeySecret', 'API key secret (optional)'),
     hint: t('accounts.field.apiKeySecret.hint', 'Shown once when the API key is created.'),
   },
+  webhookKeyId: {
+    label: t('accounts.field.webhookKeyId', 'Webhook signing key ID (optional)'),
+    hint: t(
+      'accounts.field.webhookKeyId.hint',
+      'Only when Twilio signs webhooks with a shared key instead of the auth token.'
+    ),
+  },
+  webhookKeySecret: {
+    label: t('accounts.field.webhookKeySecret', 'Webhook signing key secret (optional)'),
+    hint: t('accounts.field.webhookKeySecret.hint', 'The secret Twilio showed when the shared key was created.'),
+  },
   appId: {
     label: t('accounts.field.appId', 'App ID (optional)'),
     hint: t('accounts.field.appId.hint', 'Meta app ID, needed to upload sample files for media templates.'),

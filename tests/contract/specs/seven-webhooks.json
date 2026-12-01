@@ -2,9 +2,10 @@
   "examples": {
     "dlr": {
       "data": {
+        "foreign_id": "order-42",
         "msg_id": "77149843739",
         "status": "TRANSMITTED",
-        "timestamp": "2021-08-24 08:08:00.000000"
+        "timestamp": "1629785280.3369"
       },
       "webhook_event": "dlr",
       "webhook_timestamp": "2021-08-24T08:08:00+02:00"

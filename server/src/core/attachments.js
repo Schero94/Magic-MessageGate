@@ -37,6 +37,12 @@ const MIME = Object.freeze({
   'video/mp4': { kind: 'video', ext: ['mp4'] },
 });
 
+/**
+ * MMS (Twilio's SMS fallback of an RCS message): 5 MB for the message and
+ * every file (https://www.twilio.com/docs/messaging/guides/accepted-mime-types).
+ */
+const MMS_MAX_BYTES = 5 * MB;
+
 /** Size caps per channel and type (bytes). */
 const LIMITS = Object.freeze({
   whatsapp: { 'image/jpeg': 5 * MB, 'image/png': 5 * MB, 'video/mp4': 16 * MB, 'application/pdf': 100 * MB },
@@ -192,14 +198,19 @@ function createAttachments(ctx) {
      *
      * @param {string} channel
      * @param {object} file - Result of `resolve`.
+     * @param {{mmsFallback?: boolean}} [options] - RCS: Twilio may fall back to
+     *   MMS (`twilioFallback`), so the file must fit MMS's 5 MB.
      * @returns {{mode: 'media'|'photo'|'document'|'link'}|{mode: 'unsupported', code: string}}
      */
-    plan(channel, file) {
+    plan(channel, file, options = {}) {
       const within = (limits) => limits[file.mimeType] && (file.size === null || file.size <= limits[file.mimeType]);
       if (channel === 'whatsapp' || channel === 'rcs') {
         const limits = LIMITS[channel];
         if (!limits[file.mimeType]) return { mode: 'unsupported', code: 'ATTACHMENT_TYPE_NOT_ALLOWED' };
         if (!within(limits)) return { mode: 'unsupported', code: 'ATTACHMENT_TOO_LARGE' };
+        if (channel === 'rcs' && options.mmsFallback && file.size !== null && file.size > MMS_MAX_BYTES) {
+          return { mode: 'unsupported', code: 'ATTACHMENT_TOO_LARGE' };
+        }
         return { mode: 'media' };
       }
       if (channel === 'telegram') {

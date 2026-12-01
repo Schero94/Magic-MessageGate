@@ -104,7 +104,7 @@ Unknown fields are rejected (`INVALID_REQUEST`). `dryRun` is an option (service)
 
 ### Channel chain and RCS
 
-`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (new installs: `whatsapp → rcs → sms`; settings saved by 1.0 keep their chain). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned 131026), not RCS capable (learned Twilio 63036, trusted for 30 days), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
+`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (new installs: `whatsapp → rcs → sms`; settings saved by 1.0 keep their chain). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned 131026), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
 
 RCS goes through a Twilio Messaging Service that holds your approved RCS sender (`messagingServiceSid` on the RCS account). MessageGate sends `To=rcs:+…`, so Twilio does not fall back on its own and MessageGate's chain decides; set `twilioFallback: true` on the account to let Twilio fall back to SMS instead. Plain-text RCS templates (`{ text, mediaUrl? }`) are approved on save; a rich card (`title`, up to 4 `buttons` of type `URL`, `PHONE_NUMBER` or `QUICK_REPLY` with `payload`) becomes a Twilio Content template with **Create on Twilio** (`POST /templates/:id/submit` with a Twilio account) and is sent with `ContentSid` and numbered `ContentVariables` in the stored `variableOrder`.
 
@@ -120,7 +120,7 @@ Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. How ea
 | Channel  | Carries                                                                                                                                         | Limit                               |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | WhatsApp | free text → image, video or document message with caption (≤ 1024); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB |
-| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB                               |
+| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB (5 MB with `twilioFallback`)  |
 | Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link               | photo 5 MB, PDF 20 MB               |
 | SMS      | a signed, expiring download link appended to the text                                                                                           | –                                   |
 
@@ -249,7 +249,7 @@ Statuses only move forward: a late `delivered` after `read` is ignored. Retries:
 
 - `whatsapp`: `unknown`, `ok` (a message was delivered or the contact wrote on WhatsApp) or `unreachable` (Meta reported 131026 within the last 30 days; an inbound WhatsApp message or a delivery clears it, and after 30 days WhatsApp is tried again).
 - `remote`: the cached Twilio line-type result when `remote` is on (the default) and the Twilio lookup is configured, otherwise `null`.
-- `rcs` (with `rcs: true`): `unknown`, `capable` (an RCS message was delivered) or `not_capable` (Twilio 63036 within the last 30 days).
+- `rcs` (with `rcs: true`): `unknown`, `capable` (an RCS message was delivered) or `not_capable` (Twilio 63036 within the last 72 hours).
 - `hlr` (with `hlr: true`): seven.io HLR (`GET /api/lookup/hlr`). `active` is `true` (assigned; `reachable`, or `absent` = switched off), `false` (`not_valid` or `bad_number`) or `null` (unknown). Paid; cached for `lookup.cacheDays` (30) in the database; counts against `lookup.monthlyBudget` together with Twilio lookups. `LOOKUP_DISABLED` when HLR is not configured.
 - `capabilities(phone)` returns the free summary `{ valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt }` from cached results only.
 

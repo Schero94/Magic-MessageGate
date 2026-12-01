@@ -384,8 +384,8 @@ function createWebhooks(ctx, deps) {
      * @param {{headers: Record<string,string>, params: Record<string,string>, url: string}} request
      * @returns {Promise<{status: number}>}
      */
-    async twilio(account, { headers, params, url }) {
-      return twilioEvent(account, { headers, params, url });
+    async twilio(account, { headers, params, url, rawBody }) {
+      return twilioEvent(account, { headers, params, url, rawBody });
     },
   };
   return api;
@@ -414,7 +414,7 @@ function createWebhooks(ctx, deps) {
           await deps.outbox.applyProviderStatus({
             providerMessageId: String(data.msg_id),
             status: mapped,
-            at: Date.parse(String(data.timestamp || '').replace(' ', 'T')) || ctx.now(),
+            at: sevenTime(data.timestamp) || ctx.now(),
             code: mapped === 'failed' ? `SEVEN_${data.status.toUpperCase()}` : null,
           });
         });
@@ -526,12 +526,22 @@ function createWebhooks(ctx, deps) {
 
   /**
    * @param {object} account
-   * @param {{headers: Record<string,string>, params: Record<string,string>, url: string}} request
+   * @param {{headers: Record<string,string>, params: Record<string,string|string[]>, url: string, rawBody?: Buffer}} request
    * @returns {Promise<{status: number}>}
    */
-  async function twilioEvent(account, { headers, params, url }) {
+  async function twilioEvent(account, { headers, params: fields, url, rawBody }) {
     const config = deps.accounts.configOf(account);
-    if (!signatures.verifyTwilio(url, params, headers['x-twilio-signature'], config.authToken)) return { status: 401 };
+    const keys =
+      config.webhookKeyId && config.webhookKeySecret ? { [config.webhookKeyId]: config.webhookKeySecret } : {};
+    const valid = signatures.verifyTwilio(url, fields, headers['x-twilio-signature'], {
+      authToken: config.authToken,
+      keys,
+      settings: headers['x-twilio-webhooks-signature-settings'],
+      rawBody,
+    });
+    if (!valid) return { status: 401 };
+    // Repeated fields were only needed for the signature; the handler reads the first value.
+    const params = Object.fromEntries(Object.entries(fields || {}).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]));
     const sid = params.MessageSid || params.SmsSid;
     if (typeof sid !== 'string' || !/^(SM|MM)[0-9a-f]{32}$/.test(sid)) return { status: 200 };
     if (params.MessageStatus) {
@@ -577,18 +587,31 @@ function createWebhooks(ctx, deps) {
 }
 
 /**
- * seven.io inbound SMS time: a Unix timestamp in seconds ("1605878104" in
- * the official sms_mo example, docs.seven.io/en/rest-api/webhooks); older
- * payloads used "YYYY-MM-DD hh:mm:ss".
+ * seven.io webhook times (docs.seven.io/en/rest-api/webhooks, read
+ * 2026-12-01): Unix seconds, as a string or number, for inbound SMS
+ * (`sms_mo.time`, "1605878104") and with fractional seconds for delivery
+ * reports (`dlr.timestamp`, "1629785280.3369"). Older payloads used the
+ * local date "YYYY-MM-DD hh:mm:ss" with optional microseconds
+ * ("2021-08-24 08:08:00.000000"); that format is still read, explicitly.
  *
  * @param {unknown} value
  * @returns {number|null} Milliseconds, or null when unknown.
  */
 function sevenTime(value) {
   const text = String(value ?? '').trim();
-  if (/^\d{9,11}$/.test(text)) return Number(text) * 1000;
-  const parsed = Date.parse(text.replace(' ', 'T'));
-  return Number.isFinite(parsed) ? parsed : null;
+  if (/^\d{9,11}(\.\d{1,9})?$/.test(text)) return Math.round(Number(text) * 1000);
+  const legacy = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?$/.exec(text);
+  if (legacy) {
+    const ms = legacy[3] ? `.${legacy[3].padEnd(3, '0').slice(0, 3)}` : '';
+    const parsed = Date.parse(`${legacy[1]}T${legacy[2]}${ms}`);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  // ISO 8601 with an offset, like `webhook_timestamp`.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+    const parsed = Date.parse(text);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
 }
 
 /**

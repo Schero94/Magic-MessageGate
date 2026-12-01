@@ -128,10 +128,16 @@ const PROVIDER_CONFIG = Object.freeze({
           .optional(),
         // RCS only: let Twilio fall back to SMS by itself (off: MessageGate's chain decides).
         twilioFallback: z.boolean().optional(),
+        // Shared webhook signing key (X-Twilio-Webhooks-Signature-Settings).
+        webhookKeyId: z
+          .string()
+          .regex(/^[A-Za-z0-9_-]{1,128}$/)
+          .optional(),
+        webhookKeySecret: secret(256).optional(),
       })
       .strict()
       .refine((c) => Boolean(c.from || c.messagingServiceSid), { message: 'from or messagingServiceSid is required' }),
-    secretKeys: ['authToken', 'apiKeySecret'],
+    secretKeys: ['authToken', 'apiKeySecret', 'webhookKeySecret'],
     generated: {},
   },
 });

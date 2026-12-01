@@ -79,10 +79,10 @@ const SOURCES = {
     schemas: [],
   },
   seven: {
-    url: 'https://raw.githubusercontent.com/seven-io/api-schemes/0c976749e132089f51fe50fc865004c1294d198f/json/openapi.json',
+    url: 'https://raw.githubusercontent.com/seven-io/api-schemes/adc5f2304db92a0da257c80f410ef3cd9c25b7bd/json/openapi.json',
     repository: 'https://github.com/seven-io/api-schemes',
-    commit: '0c976749e132089f51fe50fc865004c1294d198f',
-    sha256: 'acbb8831cefcd8206c48acdf2708bb63681c07b1a889b5b78e720dc2a921d7d4',
+    commit: 'adc5f2304db92a0da257c80f410ef3cd9c25b7bd',
+    sha256: 'e6c1b9bd0506075e0020da94c037627cd7994af32c16b581e4af459dc9dd311d',
     format: 'json',
     operations: [
       ['post', '/sms'],
