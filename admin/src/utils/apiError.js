@@ -80,7 +80,10 @@ export function errorMessage(t, error) {
     case 'ATTACHMENT_URL_INVALID':
       return t('error.ATTACHMENT_URL_INVALID', 'The file needs a public https address.');
     case 'ATTACHMENT_TOO_LARGE':
-      return t('error.ATTACHMENT_TOO_LARGE', 'The file is larger than the channel allows.');
+      return t(
+        'error.ATTACHMENT_TOO_LARGE',
+        "The file is larger than the channel allows. RCS with Twilio's own SMS fallback allows 5 MB, the MMS limit."
+      );
     case 'ATTACHMENT_UNSUPPORTED':
       return t('error.ATTACHMENT_UNSUPPORTED', 'No channel in the chain can carry this attachment.');
     case 'MEDIA_NOT_READY':

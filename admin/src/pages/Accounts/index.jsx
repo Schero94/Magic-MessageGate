@@ -107,6 +107,27 @@ const SevenWebhook = ({ account, canManage, onChanged }) => {
 const HEALTH_VARIANT = { ok: 'success', error: 'danger', unknown: 'neutral' };
 
 /**
+ * How fast the outbox sends through an account, so the pacing is visible:
+ * the account `perSecond` limit (Business App numbers connected through
+ * Embedded Signup get Meta's fixed 20 per second), and Telegram's defaults
+ * from the Bot FAQ (30 per second per bot, 1 per second per chat). Messages
+ * over the limit wait a second without counting as a failed attempt.
+ *
+ * @param {(id: string, def: string, values?: object) => string} t - Translator.
+ * @param {{provider: string, limits?: {perSecond?: number}}} account - Account DTO.
+ * @returns {string | null} Line, or null without a limit.
+ */
+const sendRate = (t, account) => {
+  const perSecond = account.limits?.perSecond;
+  if (account.provider === 'telegram')
+    return t('accounts.rate.telegram', 'Sends up to {count} messages per second, 1 per second to each chat.', {
+      count: perSecond || 30,
+    });
+  if (perSecond) return t('accounts.rate', 'Sends up to {count} messages per second.', { count: perSecond });
+  return null;
+};
+
+/**
  * One connected account: provider, health, webhook URL and actions.
  *
  * @param {object} props - Props.
@@ -205,10 +226,10 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
       background="neutral0"
       hasRadius
       shadow="filterShadow"
-      paddingTop={6}
-      paddingBottom={6}
-      paddingLeft={7}
-      paddingRight={7}
+      paddingTop={{ initial: 4, medium: 6 }}
+      paddingBottom={{ initial: 4, medium: 6 }}
+      paddingLeft={{ initial: 4, medium: 7 }}
+      paddingRight={{ initial: 4, medium: 7 }}
       height="100%"
     >
       <Flex direction="column" alignItems="stretch" gap={4} height="100%">
@@ -220,6 +241,11 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
             <Typography variant="pi" textColor="neutral600">
               {channels[account.channel]} · {providers[account.provider]}
             </Typography>
+            {sendRate(t, account) ? (
+              <Typography variant="pi" textColor="neutral600">
+                {sendRate(t, account)}
+              </Typography>
+            ) : null}
           </Flex>
           <Flex gap={2} wrap="wrap">
             {account.isDefault ? <ToneBadge tone="primary">{t('accounts.default', 'Default')}</ToneBadge> : null}
