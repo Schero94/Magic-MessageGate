@@ -42,3 +42,16 @@ export function channelState(contact, channel, requireConsent = true) {
 export function exportFileName(contact, now = Date.now()) {
   return `messagegate-contact-${contact.id}-${new Date(now).toISOString().slice(0, 10)}.json`;
 }
+
+/**
+ * How a contact is identified. Since 1.4 a WhatsApp user can be known only
+ * by a username or a business-scoped user ID (BSUID), without a phone number.
+ *
+ * @param {{phoneMasked?: string|null, waHandle?: string|null} | null | undefined} contact - Contact or recipient DTO.
+ * @returns {'phone' | 'username' | 'userId' | 'unknown'} Kind.
+ */
+export function contactKind(contact) {
+  if (contact?.phoneMasked) return 'phone';
+  if (contact?.waHandle) return String(contact.waHandle).startsWith('@') ? 'username' : 'userId';
+  return 'unknown';
+}

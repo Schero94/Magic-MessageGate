@@ -327,7 +327,7 @@ test('contacts section: contact details and number check dialogs', async () => {
     permissions: ALL,
     async whileMounted() {
       assert.match(document.body.textContent, /\+49 151 •••• 0189/);
-      await click(button('Open contact'));
+      await click(button('Open +49 151 •••• 0189'));
       assert.ok(document.querySelector('[role="dialog"]'), 'contact dialog is open');
       await click(button('Close'));
       await click(button('Check a number'));

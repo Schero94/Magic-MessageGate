@@ -398,3 +398,12 @@ test('reasons: every provider error code MessageGate classifies has a plain-lang
   const missing = codes.filter((code) => !reasonText(t, code));
   assert.deepEqual(missing, [], 'codes without an explanation');
 });
+
+test('contacts: a WhatsApp user without a phone number is named as such', async () => {
+  const c = await load('utils/contacts.mjs');
+  assert.equal(c.contactKind({ phoneMasked: '+491•••01', waHandle: '@anna' }), 'phone');
+  assert.equal(c.contactKind({ phoneMasked: null, waHandle: '@anna.beispiel' }), 'username');
+  assert.equal(c.contactKind({ phoneMasked: null, waHandle: 'DE.•••1D' }), 'userId');
+  assert.equal(c.contactKind({}), 'unknown');
+  assert.equal(c.contactKind(null), 'unknown');
+});

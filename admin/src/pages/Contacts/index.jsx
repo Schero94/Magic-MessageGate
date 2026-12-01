@@ -19,6 +19,7 @@ import { Eye, ListSearch, Search, User } from '@strapi/icons';
 import { Pagination, useQueryParams } from '@strapi/strapi/admin';
 
 import { RelativeTime } from '../../components/ui/RelativeTime';
+import { ContactName } from '../../components/ui/ContactName';
 import { ReachabilityBadge, ToneBadge } from '../../components/ui/StatusBadge';
 import { SectionFrame } from '../../components/ui/SectionFrame';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
@@ -74,7 +75,7 @@ export const ContactsPage = () => {
       title={t('contacts.title', 'Contacts')}
       subtitle={t(
         'contacts.subtitle',
-        'Phone numbers MessageGate knows, with consent per channel and whether they are on WhatsApp.'
+        'Phone numbers and WhatsApp users MessageGate knows, with consent per channel and whether they are on WhatsApp.'
       )}
       busy={isLoading}
       primaryAction={lookupButton}
@@ -130,7 +131,7 @@ export const ContactsPage = () => {
             <Thead>
               <Tr>
                 <Th>
-                  <Typography variant="sigma">{t('contacts.col.phone', 'Phone number')}</Typography>
+                  <Typography variant="sigma">{t('contacts.col.contact', 'Contact')}</Typography>
                 </Th>
                 <Th>
                   <Typography variant="sigma">{t('contacts.col.reach', 'Reachability')}</Typography>
@@ -163,9 +164,7 @@ export const ContactsPage = () => {
                     style={{ cursor: 'pointer' }}
                   >
                     <Td>
-                      <Typography fontWeight="semiBold" textColor="neutral800">
-                        {c.phoneMasked || c.waHandle || t('contacts.unreadable', 'Unreadable')}
-                      </Typography>
+                      <ContactName contact={c} fallback={t('contacts.unreadable', 'Unreadable')} />
                     </Td>
                     <Td>
                       <Flex gap={2} wrap="wrap">
@@ -192,7 +191,9 @@ export const ContactsPage = () => {
                     <Td onClick={(event) => event.stopPropagation()}>
                       <Flex justifyContent="flex-end">
                         <IconButton
-                          label={t('contacts.open', 'Open contact')}
+                          label={t('contacts.openNamed', 'Open {contact}', {
+                            contact: c.phoneMasked || c.waHandle || t('contacts.unreadable', 'Unreadable'),
+                          })}
                           variant="ghost"
                           onClick={() => {
                             focus.remember();

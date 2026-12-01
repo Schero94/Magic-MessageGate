@@ -26,6 +26,9 @@ export const RcsBadge = ({ value }) => {
 export const NumberCheck = ({ contact }) => {
   const t = useT();
   const active = contact.line?.active;
+  // Number checks (HLR, line type) need a phone number; WhatsApp-only users have none.
+  if (!contact.phoneMasked && contact.waHandle)
+    return <Typography textColor="neutral600">{t('contacts.line.noPhone', 'No phone number')}</Typography>;
   return (
     <Flex direction="column" alignItems="flex-start" gap={1}>
       <Flex gap={2} wrap="wrap">

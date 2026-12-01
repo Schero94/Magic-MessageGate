@@ -136,11 +136,16 @@ const ContactLink = ({ m }) => {
       tag={NavLink}
       variant="tertiary"
       size="S"
+      maxWidth="100%"
       to={`${LIST_PATH}/${encodeURIComponent(m.contactId)}`}
       onClick={(event) => event.stopPropagation()}
       aria-label={t('inbox.openConversation', 'Open the conversation with {phone}', { phone })}
+      title={phone}
     >
-      {phone}
+      {/* Long WhatsApp usernames are cut with an ellipsis inside the button (full name in title and label). */}
+      <Typography ellipsis textColor="inherit" fontWeight="inherit" display="block" maxWidth="24rem">
+        {phone}
+      </Typography>
     </LinkButton>
   );
 };

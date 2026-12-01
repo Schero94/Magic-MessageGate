@@ -4,6 +4,7 @@ import { ArrowClockwise, Check, CheckCircle, Cross, Trash } from '@strapi/icons'
 import { ConfirmDialog } from '@strapi/strapi/admin';
 
 import { ConfirmAction } from '../../components/ui/ConfirmAction';
+import { contactKindText } from '../../components/ui/ContactName';
 import { Notice } from '../../components/ui/Notice';
 import { RelativeTime } from '../../components/ui/RelativeTime';
 import { ErrorState, LoadingState } from '../../components/ui/States';
@@ -36,7 +37,7 @@ const Fact = ({ label, children }) => (
     <Typography variant="sigma" textColor="neutral600" tag="dt">
       {label}
     </Typography>
-    <Typography textColor="neutral800" tag="dd">
+    <Typography textColor="neutral800" tag="dd" style={{ overflowWrap: 'anywhere' }}>
       {children}
     </Typography>
   </Flex>
@@ -266,6 +267,11 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
                   <Grid.Item col={6} xs={12}>
                     <Fact label={t('message.recipient', 'Recipient')}>
                       {m.recipient?.phoneMasked || m.recipient?.waHandle || t('messages.erased', 'Erased contact')}
+                      {contactKindText(t, m.recipient) ? (
+                        <Typography variant="pi" textColor="neutral600" tag="span" style={{ display: 'block' }}>
+                          {contactKindText(t, m.recipient)}
+                        </Typography>
+                      ) : null}
                     </Fact>
                   </Grid.Item>
                   <Grid.Item col={6} xs={12}>

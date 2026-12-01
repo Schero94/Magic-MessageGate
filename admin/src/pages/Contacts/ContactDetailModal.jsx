@@ -5,10 +5,11 @@ import { useNavigate } from 'react-router-dom';
 
 import { BooleanField } from '../../components/ui/BooleanField';
 import { ConfirmAction } from '../../components/ui/ConfirmAction';
+import { contactKindText } from '../../components/ui/ContactName';
 import { CopyField } from '../../components/ui/CopyField';
 import { RelativeTime } from '../../components/ui/RelativeTime';
 import { ErrorState, LoadingState } from '../../components/ui/States';
-import { ReachabilityBadge } from '../../components/ui/StatusBadge';
+import { ReachabilityBadge, ToneBadge } from '../../components/ui/StatusBadge';
 import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
 import { useLoad } from '../../hooks/useLoad';
@@ -145,7 +146,11 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
               <Flex gap={2} wrap="wrap" alignItems="center">
                 <ReachabilityBadge value={c.whatsapp?.reachability} />
                 <RcsBadge value={c.rcs?.capability} />
-                <NumberCheck contact={c} />
+                {c.whatsapp?.marketingStoppedAt ? (
+                  <ToneBadge tone="warning">{t('contact.marketingStopped.badge', 'No WhatsApp marketing')}</ToneBadge>
+                ) : null}
+                {/* Without a phone number the line below says so; a number check does not apply. */}
+                {c.phone ? <NumberCheck contact={c} /> : null}
                 {c.country ? (
                   <Typography variant="pi" textColor="neutral600">
                     {c.country}
@@ -156,6 +161,8 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
                 <Typography textColor="neutral800" fontWeight="semiBold">
                   {c.phone}
                 </Typography>
+              ) : contactKindText(t, c) ? (
+                <Typography textColor="neutral600">{contactKindText(t, c)}</Typography>
               ) : null}
 
               <Flex direction="column" alignItems="stretch" gap={3}>
@@ -199,6 +206,16 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
                     </Grid.Item>
                   ))}
                 </Grid.Root>
+                {c.whatsapp?.marketingStoppedAt ? (
+                  <Typography variant="pi" textColor="neutral800">
+                    {t('contact.marketingStopped.since', 'Stopped WhatsApp marketing messages')}{' '}
+                    <RelativeTime value={c.whatsapp.marketingStoppedAt} />.{' '}
+                    {t(
+                      'contact.marketingStopped',
+                      'Marketing templates are not sent to this contact until the contact resumes them.'
+                    )}
+                  </Typography>
+                ) : null}
                 <Typography variant="pi" textColor="neutral600">
                   {t(
                     'contact.consent.hint',
@@ -217,6 +234,10 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
                         <Typography variant="pi" textColor="neutral600">
                           {{
                             blocked_bot: t('contact.block.blockedBot', 'The contact blocked the Telegram bot.'),
+                            whatsapp_blocked: t(
+                              'contact.block.whatsappBlocked',
+                              'WhatsApp blocks messages between this business and the contact (error 130403).'
+                            ),
                           }[s.reason] || s.reason}
                         </Typography>
                       </Flex>
