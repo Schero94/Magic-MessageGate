@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.4](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.3...messagegate-v1.4.4) (2026-12-07)
+
+
+### Bug Fixes
+
+* **deps:** patch dompurify, tar and minimatch advisories (2026-12-07) ([#43](https://github.com/Schero94/Magic-MessageGate/issues/43)) ([b357132](https://github.com/Schero94/Magic-MessageGate/commit/b357132e06b01dffbdce72dc340909399be98f5c))
+
 
 ### Security (development dependencies only, no change to the published package)
 
