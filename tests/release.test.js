@@ -1,29 +1,17 @@
 'use strict';
 
 /**
- * Release pipeline contract: semantic-release configuration, the local
- * plugin that folds the hand-written [Unreleased] section into the notes and
- * strips co-author trailers, and the release/CI workflows.
+ * Release pipeline contract: semantic-release configuration and the
+ * release/CI workflows. The local release notes plugin is covered by
+ * tests/release-notes.test.mjs.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtemp, readFile, writeFile, rm } = require('node:fs/promises');
 const { readFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 
 const root = join(__dirname, '..');
-const loadPlugin = () => import('../scripts/release-unreleased.mjs');
 const readText = (file) => readFileSync(join(root, file), 'utf8');
-
-const SAMPLE = `# Changelog
-
-## [Unreleased]
-
-### Migration
-
-* Do the thing.
-`;
 
 test('releases use their own tag format, so the old magic-whatsapp tags are ignored and the first release is 1.0.0', () => {
   const config = JSON.parse(readText('.releaserc.json'));
@@ -32,45 +20,19 @@ test('releases use their own tag format, so the old magic-whatsapp tags are igno
   const names = config.plugins.map((p) => (Array.isArray(p) ? p[0] : p));
   const npm = config.plugins.find((p) => (Array.isArray(p) ? p[0] : p) === '@semantic-release/npm');
   assert.ok(!Array.isArray(npm) || npm[1].npmPublish !== false, 'npm publishing is enabled');
-  assert.ok(
-    names.indexOf('./scripts/release-unreleased.mjs') > names.indexOf('@semantic-release/release-notes-generator')
-  );
-  assert.ok(names.indexOf('./scripts/release-unreleased.mjs') < names.indexOf('@semantic-release/changelog'));
+  assert.ok(!names.includes('@semantic-release/release-notes-generator'));
+  assert.ok(names.indexOf('./scripts/release-unreleased.mjs') > names.indexOf('@semantic-release/changelog'));
+  assert.ok(names.indexOf('./scripts/release-unreleased.mjs') < names.indexOf('@semantic-release/git'));
 });
 
-test('the release plugin moves [Unreleased] into the notes and keeps the changelog title', async () => {
-  const { generateNotes, prepare, splitUnreleased } = await loadPlugin();
-  assert.equal(splitUnreleased(SAMPLE).body, '### Migration\n\n* Do the thing.');
-  const cwd = await mkdtemp(join(tmpdir(), 'mg-release-'));
-  try {
-    await writeFile(join(cwd, 'CHANGELOG.md'), SAMPLE);
-    assert.equal(await generateNotes({}, { cwd }), '### Migration\n\n* Do the thing.');
-    await prepare({}, { cwd, logger: { log() {} } });
-    const after = await readFile(join(cwd, 'CHANGELOG.md'), 'utf8');
-    assert.ok(!after.includes('[Unreleased]'));
-    assert.ok(after.startsWith('# Changelog'));
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
+test('the CHANGELOG has at most one [Unreleased] section above every release and no co-author trailers', () => {
+  const text = readText('CHANGELOG.md');
+  assert.doesNotMatch(text, /co-authored-by/i);
+  const headings = text.match(/^## \[Unreleased\]/gm) || [];
+  assert.ok(headings.length <= 1);
+  if (headings.length === 1 && /^#{1,2} \[\d/m.test(text)) {
+    assert.ok(text.indexOf('## [Unreleased]') < text.search(/^#{1,2} \[\d/m));
   }
-});
-
-test('release notes and the CHANGELOG carry no co-author trailers', async () => {
-  const { prepare, stripCoAuthorTrailers } = await loadPlugin();
-  const notes =
-    '### BREAKING CHANGES\n\n* old transport removed.\n\nCo-Authored-By: Someone <a@example.test>\n\n* other\nco-authored-by: x <y@example.test>\n';
-  assert.equal(stripCoAuthorTrailers(notes), '### BREAKING CHANGES\n\n* old transport removed.\n\n* other\n');
-  const cwd = await mkdtemp(join(tmpdir(), 'mg-release-'));
-  try {
-    await writeFile(join(cwd, 'CHANGELOG.md'), '# Changelog\n');
-    const nextRelease = { notes };
-    await prepare({}, { cwd, logger: { log() {} }, nextRelease });
-    assert.doesNotMatch(nextRelease.notes, /co-authored-by/i);
-  } finally {
-    await rm(cwd, { recursive: true, force: true });
-  }
-  assert.doesNotMatch(readText('CHANGELOG.md'), /co-authored-by/i);
-  const count = (readText('CHANGELOG.md').match(/^## \[Unreleased\]/gm) || []).length;
-  assert.ok(count <= 1);
 });
 
 const SHA_PIN = /uses:\s*[\w.-]+\/[\w.-]+(?:\/[\w.-]+)?@[0-9a-f]{40}\b/;
