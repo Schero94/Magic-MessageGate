@@ -75,7 +75,7 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --test --test-concurrency=4 \"tests/*.test.js\"",
+    "test": "node --test --test-concurrency=4 \"tests/*.test.js\" \"tests/*.test.mjs\"",
     "test:pg": "node --test --test-concurrency=1 \"tests/pg/*.test.js\"",
     "test:admin": "node --import ./tests/admin/harness/setup.mjs --test \"tests/admin/*.test.jsx\"",
     "test:live": "node --test --test-concurrency=1 \"tests/live/*.live.test.js\"",
