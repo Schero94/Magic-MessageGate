@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+Release type: patch (`fix(deps)`). No breaking change.
+
+### Summary
+
+The plugin now asks for `libphonenumber-js` 1.13.18 or newer (newer phone number metadata) and is tested against Strapi 5.66.0 with Design System 2.5.0.
+
+### Action
+
+Nothing to do. `npm update strapi-plugin-magic-messagegate` installs the newer `libphonenumber-js` with it.
+
+### Changed
+
+* Raised the floor of the runtime dependency `libphonenumber-js` ^1.13.17 → ^1.13.18 (the version CI tests, phone number metadata of 2026-12-03). `zod` already was at the newest version. `peerDependencies` unchanged: Strapi `^5.38.0` and Design System `^2.2.0` stay supported.
+* Development and CI now run on Strapi 5.66.0 and `@strapi/design-system`/`@strapi/icons` 2.5.0 (the Design System that Strapi 5.66.0 ships). Among the components, Design System 2.4 and 2.5 only change the `Alert` close button (it renders only with `onClose`). MessageGate's admin uses its own `Notice` instead of `Alert`, so nothing in the admin changes.
+* Development tooling: `eslint-config-prettier` 10.2.0, `globals` 17.15.0, `prettier` 3.10.2, `styled-components` 6.7.0.
+
+### Removed
+
+* Three scoped overrides that Strapi 5.66.0 made redundant: `@strapi/content-manager` → `dompurify` (Strapi now pins 3.5.0), `@strapi/data-transfer` → `ws` (Strapi now pins 8.23.0) and `@microsoft/api-extractor` → `minimatch` (api-extractor 7.61.0 asks for `~11.0.9`, which resolves to the fixed 11.0.12). The `tar`, `glob`, `rimraf` and the other `minimatch` overrides stay, because Strapi 5.66.0 still pins the affected versions.
+
 ## [1.4.4](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.3...messagegate-v1.4.4) (2026-12-07)
 
 
