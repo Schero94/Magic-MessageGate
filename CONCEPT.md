@@ -170,7 +170,7 @@ const result = await strapi
 
 ---
 
-## 6. Admin UI (Strapi Design System 2.2.x, Magic Mail patterns)
+## 6. Admin UI (Strapi Design System 2.5.x, Magic Mail patterns)
 
 Navigation tabs like Magic Mail, with the shared table layer (filter bar, table card, pagination, phone card layout below 768 px), ConfirmDialog for destructive actions, five locales (en, de, fr, es, pt; German without forms of address):
 
