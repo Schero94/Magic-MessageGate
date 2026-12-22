@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+### Summary
+
+Tested on Strapi 5.67.0 with Design System 2.6.0. The published code does not change.
+
+### Action
+
+Nothing is required.
+
+### Changed
+
+* Development and CI run on Strapi 5.67.0 (`@strapi/strapi`) and `@strapi/design-system`/`@strapi/icons` 2.6.0, the versions the Strapi 5.67 admin ships. Among the components, Design System 2.6 only changes the global focus outline, which now skips elements with `data-slot`; the plugin has none. Peer ranges are unchanged.
+
 ## [1.4.5](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.4...messagegate-v1.4.5) (2026-12-09)
 
 ### What's in this release
