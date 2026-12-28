@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [1.4.6](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.5...messagegate-v1.4.6) (2026-12-28)
 
-### Summary
+### What's in this release
 
 This release is tested on Strapi 5.68.0 with Design System 2.7.0. The plugin code is the same as in the previous release; it now requires `libphonenumber-js` 1.13.19 or newer.
 
-### Action
+### Do I need to do anything?
 
 Nothing is required for the plugin. Strapi 5.68.0 itself contains security fixes, so updating Strapi is recommended.
+
+### Bug Fixes
+
+* **compat:** support Strapi 5.68 and update dependencies ([#57](https://github.com/Schero94/Magic-MessageGate/issues/57)) ([f144245](https://github.com/Schero94/Magic-MessageGate/commit/f144245dadeab47bbc80d90acf6597eed6108c93))
 
 ### Changed
 
