@@ -4,15 +4,17 @@
 
 ### Summary
 
-Tested on Strapi 5.67.0 with Design System 2.6.0. The published code does not change.
+This release is tested on Strapi 5.68.0 with Design System 2.7.0. The plugin code is the same as in the previous release; it now requires `libphonenumber-js` 1.13.19 or newer.
 
 ### Action
 
-Nothing is required.
+Nothing is required for the plugin. Strapi 5.68.0 itself contains security fixes, so updating Strapi is recommended.
 
 ### Changed
 
-* Development and CI run on Strapi 5.67.0 (`@strapi/strapi`) and `@strapi/design-system`/`@strapi/icons` 2.6.0, the versions the Strapi 5.67 admin ships. Among the components, Design System 2.6 only changes the global focus outline, which now skips elements with `data-slot`; the plugin has none. Peer ranges are unchanged.
+* Runtime dependencies are raised to their current versions: `libphonenumber-js` 1.13.19. Each was at least seven days old, and its npm registry signature was verified.
+* Development and CI run on Strapi 5.68.0 (`@strapi/strapi`) and `@strapi/design-system`/`@strapi/icons` 2.7.0, the versions the Strapi 5.68 admin ships. Peer ranges are unchanged, so older supported Strapi versions keep working.
+* Releases are built with semantic-release 26 and its current plugins on Node.js 26. This concerns the release job only; the Node.js range of the plugin is unchanged.
 
 ## [1.4.5](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.4...messagegate-v1.4.5) (2026-12-09)
 
