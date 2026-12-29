@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Box, Button, Flex, Loader, TextButton, Typography } from '@strapi/design-system';
+import { Box, Button, Flex, IconButton, Loader, TextButton, Typography } from '@strapi/design-system';
 import { ArrowClockwise, Download, Microphone, Paperclip, Play } from '@strapi/icons';
 import { useFetchClient, useNotification } from '@strapi/strapi/admin';
 import { useIntl } from 'react-intl';
@@ -15,12 +15,12 @@ import { mediaStates, mediaTypeLabels } from './labels';
 /*
  * Native media elements have no DS primitive. They fill the bubble but never
  * widen it (max-width 100%); heights are capped in 10 px rem units
- * (32rem = 320 px, 36rem = 360 px) so one file does not fill the screen.
+ * (24rem = 240 px, 36rem = 360 px) so one file does not fill the chat.
  */
 const Thumbnail = styled.img`
   display: block;
   max-width: 100%;
-  max-height: 32rem;
+  max-height: 24rem;
   height: auto;
   border-radius: ${({ theme }) => theme.borderRadius};
   background: ${({ theme }) => theme.colors.neutral100};
@@ -217,16 +217,14 @@ export const InboundMedia = ({ id, media }) => {
   };
 
   const downloadButton = (
-    <Button
-      variant="tertiary"
-      size="S"
-      startIcon={<Download />}
+    <IconButton
+      variant="ghost"
+      label={t('inbox.media.downloadNamed', 'Download {name}', { name: filename })}
       onClick={download}
-      loading={downloading}
-      aria-label={t('inbox.media.downloadNamed', 'Download {name}', { name: filename })}
+      disabled={downloading}
     >
-      {t('inbox.media.download', 'Download')}
-    </Button>
+      <Download />
+    </IconButton>
   );
 
   if (!ready) {

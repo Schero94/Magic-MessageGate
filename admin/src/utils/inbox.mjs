@@ -2,8 +2,6 @@
  * Inbox helpers (pure, testable without a bundler).
  */
 
-export const INBOUND_KINDS = ['text', 'button', 'media', 'location', 'other'];
-
 /** Reply limit of the send API (`text` max 4096 characters). */
 export const REPLY_MAX_LENGTH = 4096;
 
@@ -113,21 +111,4 @@ export function replyTarget(items) {
 export function canReplyFreeText(target, whatsappWindowOpen) {
   if (!target) return false;
   return target.channel !== 'whatsapp' || whatsappWindowOpen === true;
-}
-
-/**
- * Query parameters for `GET /inbound` from the URL filters.
- *
- * @param {{page?: unknown, pageSize?: unknown, channel?: string, kind?: string, state?: string, read?: string, phone?: string}} query - URL query.
- * @returns {Record<string, string | number>} API params.
- */
-export function inboundParams(query = {}) {
-  const params = { page: Number(query.page) || 1, pageSize: Number(query.pageSize) || 25 };
-  if (query.channel && query.channel !== 'all') params.channel = query.channel;
-  if (query.kind && INBOUND_KINDS.includes(query.kind)) params.kind = query.kind;
-  if (query.state === 'processed') params.processed = 'true';
-  if (query.state === 'open') params.processed = 'false';
-  if (query.read === 'unread') params.unread = 'true';
-  if (query.phone) params.phone = query.phone;
-  return params;
 }

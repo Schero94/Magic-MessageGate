@@ -10,6 +10,8 @@ const assert = require('node:assert/strict');
 const { startFakeProviders } = require('../helpers/fake-providers');
 const { pgKnex, makeCore, CREDS, PHONE } = require('../helpers/core');
 const { memoryFiles } = require('../helpers/files');
+const { scenario } = require('../helpers/scenario');
+const { checkConversations } = require('../helpers/conversation-cases');
 const { dropSchema, ensureSchema, SCHEMA_VERSION } = require('../../server/src/store/schema');
 
 let fake;
@@ -95,4 +97,9 @@ test('inbound: 6 cores record the same webhook once and download the media once'
   const ready = cores.flatMap((c) => c.events.filter((e) => e.name === 'messagegate.media.ready'));
   assert.equal(ready.length, 20);
   assert.equal(files.rows.size, 20);
+});
+
+test('conversations: the same list, counts, filters and pages as on SQLite', async () => {
+  await ensureSchema(knex);
+  await checkConversations(await scenario(fake, { knex }));
 });

@@ -23,7 +23,7 @@ Send a template from your Strapi code, or from any other service, with one call.
 - **Templates with variables and buttons.** Start from a ready text (order shipped, appointment, payment, pickup, feedback) in five languages or from an empty one, insert variables from a menu, add languages and channels under one key, send a test and copy the code. The editor has a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi; RCS cards become Twilio Content templates.
 - **Attachments.** Send a PDF, image or video from the media library or a public https URL. WhatsApp, RCS and Telegram carry the file; SMS gets a short signed download link that expires.
 - **A log of who got what.** The message list shows the number, the sent text, the status and whether the contact answered. Open a message to read the replies, each with the number it came from. Filter by number, reply, template, status, channel or date, export the result as CSV, or read the same log through the API.
-- **Inbox.** Replies, button taps, photos, documents, voice notes and locations arrive as an exactly-once event. Files are downloaded, checked (size, type, content) and stored in the media library. Answer from code or from the admin inbox.
+- **Inbox.** Replies, button taps, photos, documents, voice notes and locations arrive as an exactly-once event. Files are downloaded, checked (size, type, content) and stored in the media library. Answer from code, or in the admin inbox, which works like a messenger: conversations on the left, the chat with delivery ticks on the right.
 - **Testable.** A dry run shows the route and the rendered message without sending; a sandbox mode with magic test numbers runs your app tests without network or cost.
 - **Exactly once.** A durable outbox in your database. Each message is sent once, also with several Strapi processes, and the same `idempotencyKey` never sends twice.
 - **Delivery and read tracking.** Every message has a timeline: queued → sent → delivered → read, or failed with a reason in plain language.
@@ -104,9 +104,9 @@ _A new template starts from a ready text._
 
 _Template editor with a live WhatsApp preview._
 
-![Inbox conversation with an inbound photo, a location and the reply box](https://schero94.github.io/Magic-MessageGate/img/inbox-conversation.png)
+![Inbox as a messenger: conversations on the left, a chat with a photo, replies and delivery ticks on the right](https://schero94.github.io/Magic-MessageGate/img/inbox-conversation.png)
 
-_A conversation: inbound photo, location and the reply box._
+_The inbox: all conversations, and the open one as a chat across WhatsApp, RCS, Telegram and SMS._
 
 ![Connect WhatsApp through Meta](https://schero94.github.io/Magic-MessageGate/img/connect-whatsapp.png)
 
@@ -430,7 +430,7 @@ Settings → Administration Panel → Roles → Plugins → Magic MessageGate:
 | Messages: read / send    | see messages, sent texts and timelines / send from the admin             |
 | Messages: manage         | retry, discard, mark as sent                                             |
 | Inbox: read              | see inbound messages, files and conversations                            |
-| Inbox: manage            | mark inbound messages as processed                                       |
+| Inbox: manage            | mark conversations and messages as done                                  |
 | Contacts: read           | see contacts and full phone numbers, run the free number check           |
 | Contacts: manage         | change consent, link Telegram, erase, run paid lookups                   |
 | Contacts: export         | GDPR export of a contact; with Messages: read, the CSV export of the log |

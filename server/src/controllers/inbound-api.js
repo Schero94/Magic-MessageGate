@@ -155,6 +155,7 @@ module.exports = ({ strapi }) => {
             .object({
               limit: z.coerce.number().int().min(1).max(200).optional(),
               since: z.coerce.number().int().min(0).optional(),
+              until: z.coerce.number().int().positive().optional(),
               includeMedia: z.enum(['true', 'false']).optional(),
             })
             .strip()
@@ -162,6 +163,7 @@ module.exports = ({ strapi }) => {
           return core().inbound.history(idParam(ctx), {
             limit: q.limit,
             since: q.since,
+            until: q.until,
             includeMedia: q.includeMedia !== 'false',
           });
         },

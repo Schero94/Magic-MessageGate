@@ -226,9 +226,16 @@ module.exports = {
   conversations: ({ strapi }) => ({
     /**
      * @param {string|{inboundId: string}} ref - contact id or `{ inboundId }`
-     * @param {{limit?: number, since?: number, includeMedia?: boolean}} [options]
+     * @param {{limit?: number, since?: number, until?: number, includeMedia?: boolean}} [options]
      */
     history: (ref, options) => coreFor(strapi).inbound.history(ref, options),
+    /**
+     * Contacts that wrote, the latest activity first, with their last message.
+     *
+     * @param {{limit?: number, channel?: string, unread?: boolean, open?: boolean, phone?: string}} [query]
+     * @param {{revealPhone?: boolean}} [options] - Full phone numbers instead of masked ones.
+     */
+    list: (query, options) => coreFor(strapi).inbound.conversations(query, options),
   }),
 
   sandbox: ({ strapi }) => ({

@@ -28,7 +28,7 @@ Send a template from your Strapi code, or from any other service, with one call.
 - **Templates with variables and buttons.** Start from a ready text (order shipped, appointment, payment, pickup, feedback) in five languages or from an empty one, insert variables from a menu, add languages and channels under one key, send a test and copy the code. The editor has a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi; RCS cards become Twilio Content templates.
 - **Attachments.** Send a PDF, image or video from the media library or a public https URL. WhatsApp, RCS and Telegram carry the file; SMS gets a short signed download link that expires.
 - **A log of who got what.** The message list shows the number, the sent text, the status and whether the contact answered. Open a message to read the replies, each with the number it came from. Filter by number, reply, template, status, channel or date, export the result as CSV, or read the same log through the API.
-- **Inbox.** Replies, button taps, photos, documents, voice notes and locations arrive as an exactly-once event. Files are downloaded, checked (size, type, content) and stored in the media library. Answer from code or from the admin inbox.
+- **Inbox.** Replies, button taps, photos, documents, voice notes and locations arrive as an exactly-once event. Files are downloaded, checked (size, type, content) and stored in the media library. Answer from code, or in the admin inbox, which works like a messenger: conversations on the left, the chat with delivery ticks on the right.
 - **Testable.** A dry run shows the route and the rendered message without sending; a sandbox mode with magic test numbers runs your app tests without network or cost.
 - **Exactly once.** A durable outbox in your database. Each message is sent once, also with several Strapi processes, and the same `idempotencyKey` never sends twice.
 - **Delivery and read tracking.** Every message has a timeline: queued → sent → delivered → read, or failed with a reason in plain language.
@@ -109,9 +109,9 @@ _A new template starts from a ready text._
 
 _Template editor with a live WhatsApp preview._
 
-![Inbox conversation with an inbound photo, a location and the reply box](https://schero94.github.io/Magic-MessageGate/img/inbox-conversation.png)
+![Inbox as a messenger: conversations on the left, a chat with a photo, replies and delivery ticks on the right](https://schero94.github.io/Magic-MessageGate/img/inbox-conversation.png)
 
-_A conversation: inbound photo, location and the reply box._
+_The inbox: all conversations, and the open one as a chat across WhatsApp, RCS, Telegram and SMS._
 
 ![Connect WhatsApp through Meta](https://schero94.github.io/Magic-MessageGate/img/connect-whatsapp.png)
 
@@ -435,7 +435,7 @@ Settings → Administration Panel → Roles → Plugins → Magic MessageGate:
 | Messages: read / send    | see messages, sent texts and timelines / send from the admin             |
 | Messages: manage         | retry, discard, mark as sent                                             |
 | Inbox: read              | see inbound messages, files and conversations                            |
-| Inbox: manage            | mark inbound messages as processed                                       |
+| Inbox: manage            | mark conversations and messages as done                                  |
 | Contacts: read           | see contacts and full phone numbers, run the free number check           |
 | Contacts: manage         | change consent, link Telegram, erase, run paid lookups                   |
 | Contacts: export         | GDPR export of a contact; with Messages: read, the CSV export of the log |
@@ -626,33 +626,34 @@ const result = await mg.service('messages').send({
 // → { id: 'k3j9…', status: 'queued', channel: 'whatsapp', duplicate: false }
 ```
 
-| Service         | Method                                                                                                                    | Returns                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `messages`      | `send(input, { source?, dryRun? })`                                                                                       | `{ id, status, channel, duplicate }`; with `dryRun: true` the dry-run result (below)              |
-| `messages`      | `preview(input)`                                                                                                          | dry-run result: route, account, rendered payload, errors; nothing is queued or charged            |
-| `messages`      | `reply(inboundId, input, { dryRun? })`                                                                                    | like `send`, on the channel and account of the inbound message                                    |
-| `messages`      | `get(id, { revealPhone?, withReplies? })`                                                                                 | log entry with timeline and replies (see "Message log")                                           |
-| `messages`      | `list({ page?, pageSize?, status?, channel?, templateKey?, contactId?, phone?, replied?, from?, to? }, { revealPhone? })` | `{ results: log entry[], pagination }`, newest first                                              |
-| `messages`      | `retry(id, { confirmDuplicateRisk? })`                                                                                    | message detail; `uncertain` messages need `confirmDuplicateRisk: true`                            |
-| `messages`      | `cancel(id)`                                                                                                              | message detail (status `discarded`)                                                               |
-| `templates`     | `render(key, language, variables, channel)`                                                                               | `{ templateId, key, language, channel, approvalStatus, preview, payload, sms? }`, nothing is sent |
-| `contacts`      | `upsert(phone, { userId?, locale? })`                                                                                     | contact DTO (phone masked)                                                                        |
-| `contacts`      | `grantConsent(contactId, channel, source?)`                                                                               | `undefined`                                                                                       |
-| `contacts`      | `revokeConsent(contactId, channel, source?)`                                                                              | `undefined`                                                                                       |
-| `telegram`      | `createLink(contactId, accountId?)`                                                                                       | `{ url, token, expiresInMinutes: 30 }`, `url` is `https://t.me/<bot>?start=…`                     |
-| `lookup`        | `check(phone, { remote?, hlr?, rcs? })`                                                                                   | lookup result (see below)                                                                         |
-| `lookup`        | `capabilities(phone)`                                                                                                     | `{ valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt }`, never paid             |
-| `inbound`       | `get(id, { revealPhone? })`                                                                                               | inbound DTO with decrypted text (see below)                                                       |
-| `inbound`       | `list({ page?, pageSize?, channel?, kind?, contactId?, phone?, replyTo?, processed?, from?, to? }, { revealPhone? })`     | `{ results, pagination }`, newest first                                                           |
-| `inbound`       | `markProcessed(id)`                                                                                                       | `{ id, processedAt, alreadyProcessed }`                                                           |
-| `inbound`       | `getMedia(id, { as: 'buffer' \| 'stream' \| 'base64' })`                                                                  | `{ data, mime, size, filename, caption }`; only when `media.status` is `ready`                    |
-| `inbound`       | `createMediaUrl(id, { ttlSeconds? })`                                                                                     | `{ url, expiresAt }`: signed https URL, 30–3600 s (default 300)                                   |
-| `inbound`       | `onReceived(handler)`                                                                                                     | unsubscribe function; same as `strapi.eventHub.on('messagegate.message.received', …)`             |
-| `inbound`       | `onMediaScan(async (file) => 'clean' \| 'infected')`                                                                      | registers a virus scanner (per process; register it in every process)                             |
-| `conversations` | `history(contactId \| { inboundId }, { limit?, since?, includeMedia? })`                                                  | `{ contactId, items }`: inbound and outbound in time order (see below)                            |
-| `sandbox`       | `simulateInbound(input)`                                                                                                  | inbound DTO; sandbox mode only (`SANDBOX_ONLY` otherwise)                                         |
-| `sandbox`       | `drain({ maxRounds? })`                                                                                                   | runs the send and media workers until nothing is due (sandbox mode only)                          |
-| `sandbox`       | `numbers`                                                                                                                 | the magic test numbers                                                                            |
+| Service         | Method                                                                                                                    | Returns                                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `messages`      | `send(input, { source?, dryRun? })`                                                                                       | `{ id, status, channel, duplicate }`; with `dryRun: true` the dry-run result (below)                             |
+| `messages`      | `preview(input)`                                                                                                          | dry-run result: route, account, rendered payload, errors; nothing is queued or charged                           |
+| `messages`      | `reply(inboundId, input, { dryRun? })`                                                                                    | like `send`, on the channel and account of the inbound message                                                   |
+| `messages`      | `get(id, { revealPhone?, withReplies? })`                                                                                 | log entry with timeline and replies (see "Message log")                                                          |
+| `messages`      | `list({ page?, pageSize?, status?, channel?, templateKey?, contactId?, phone?, replied?, from?, to? }, { revealPhone? })` | `{ results: log entry[], pagination }`, newest first                                                             |
+| `messages`      | `retry(id, { confirmDuplicateRisk? })`                                                                                    | message detail; `uncertain` messages need `confirmDuplicateRisk: true`                                           |
+| `messages`      | `cancel(id)`                                                                                                              | message detail (status `discarded`)                                                                              |
+| `templates`     | `render(key, language, variables, channel)`                                                                               | `{ templateId, key, language, channel, approvalStatus, preview, payload, sms? }`, nothing is sent                |
+| `contacts`      | `upsert(phone, { userId?, locale? })`                                                                                     | contact DTO (phone masked)                                                                                       |
+| `contacts`      | `grantConsent(contactId, channel, source?)`                                                                               | `undefined`                                                                                                      |
+| `contacts`      | `revokeConsent(contactId, channel, source?)`                                                                              | `undefined`                                                                                                      |
+| `telegram`      | `createLink(contactId, accountId?)`                                                                                       | `{ url, token, expiresInMinutes: 30 }`, `url` is `https://t.me/<bot>?start=…`                                    |
+| `lookup`        | `check(phone, { remote?, hlr?, rcs? })`                                                                                   | lookup result (see below)                                                                                        |
+| `lookup`        | `capabilities(phone)`                                                                                                     | `{ valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt }`, never paid                            |
+| `inbound`       | `get(id, { revealPhone? })`                                                                                               | inbound DTO with decrypted text (see below)                                                                      |
+| `inbound`       | `list({ page?, pageSize?, channel?, kind?, contactId?, phone?, replyTo?, processed?, from?, to? }, { revealPhone? })`     | `{ results, pagination }`, newest first                                                                          |
+| `inbound`       | `markProcessed(id)`                                                                                                       | `{ id, processedAt, alreadyProcessed }`                                                                          |
+| `inbound`       | `getMedia(id, { as: 'buffer' \| 'stream' \| 'base64' })`                                                                  | `{ data, mime, size, filename, caption }`; only when `media.status` is `ready`                                   |
+| `inbound`       | `createMediaUrl(id, { ttlSeconds? })`                                                                                     | `{ url, expiresAt }`: signed https URL, 30–3600 s (default 300)                                                  |
+| `inbound`       | `onReceived(handler)`                                                                                                     | unsubscribe function; same as `strapi.eventHub.on('messagegate.message.received', …)`                            |
+| `inbound`       | `onMediaScan(async (file) => 'clean' \| 'infected')`                                                                      | registers a virus scanner (per process; register it in every process)                                            |
+| `conversations` | `history(contactId \| { inboundId }, { limit?, since?, until?, includeMedia? })`                                          | `{ contactId, items, hasMore }`: inbound and outbound in time order (see below)                                  |
+| `conversations` | `list({ limit?, channel?, unread?, open?, phone? }, { revealPhone? })`                                                    | `{ results: [{ contactId, contact, unread, open, last }], hasMore }`: contacts that wrote, latest activity first |
+| `sandbox`       | `simulateInbound(input)`                                                                                                  | inbound DTO; sandbox mode only (`SANDBOX_ONLY` otherwise)                                                        |
+| `sandbox`       | `drain({ maxRounds? })`                                                                                                   | runs the send and media workers until nothing is due (sandbox mode only)                                         |
+| `sandbox`       | `numbers`                                                                                                                 | the magic test numbers                                                                                           |
 
 ### `send` input
 
@@ -760,7 +761,7 @@ Base path `/api/magic-messagegate`. Authenticate with a Strapi API token (`Autho
 | GET    | `/inbound/:id/media`        | `?as=base64` (default: the file as a download)                                                                         | the file (`Content-Disposition: attachment`, `nosniff`) or `200 { data: { data, mime, size, filename, caption } }`                |
 | POST   | `/inbound/:id/media-url`    | `{ ttlSeconds? }` (30–3600)                                                                                            | `200 { data: { url, expiresAt } }`                                                                                                |
 | POST   | `/inbound/:id/reply`        | `text` (+ `buttons`) or `template` + `variables`, `attachment`, `idempotencyKey`, `dryRun`                             | `202` like `/messages`                                                                                                            |
-| GET    | `/conversations/:contactId` | `limit` (≤ 200), `since`, `includeMedia`                                                                               | `200 { data: { contactId, items } }`                                                                                              |
+| GET    | `/conversations/:contactId` | `limit` (≤ 200), `since`, `until`, `includeMedia`                                                                      | `200 { data: { contactId, items, hasMore } }`                                                                                     |
 | POST   | `/sandbox/inbound`          | `simulateInbound` input                                                                                                | `201 { data: inbound DTO }`; `403 SANDBOX_ONLY` outside sandbox mode                                                              |
 | GET    | `/files/:token`             | – (public, signed)                                                                                                     | the file or a redirect; `404` for anything invalid                                                                                |
 
@@ -930,7 +931,7 @@ Other codes: `MEDIA_EXPIRED` (the provider no longer has it), `MEDIA_HOST_REFUSE
 1. `onReceived` (the `messagegate.message.received` event) gives you the `inboundId`, `kind` and `buttonPayload`.
 2. `inbound.get(inboundId)` returns the decrypted text, button, location and media metadata.
 3. For media, wait for `messagegate.media.ready` (or check `media.status`), then call `inbound.getMedia(inboundId, { as: 'buffer' | 'stream' | 'base64' })`, or `inbound.createMediaUrl(inboundId, { ttlSeconds: 300 })` for a service that fetches files by URL. Anyone holding that URL can download the file until it expires; keep the TTL short and do not log it.
-4. `conversations.history({ inboundId })` gives the context: inbound and outbound items `{ direction, id, channel, kind, text, buttonPayload, buttonTitle, location, media, status, replyTo, at, templateKey }`.
+4. `conversations.history({ inboundId })` gives the context: inbound and outbound items `{ direction, id, channel, kind, text, buttonPayload, buttonTitle, location, media, status, replyTo, at, templateKey, buttons, attachment, errorCode }`. `text` of a sent message is `null` when it was not kept (one-time codes, `logText: false`, storing switched off). When `hasMore` is true, get the page before with `until: items[0].at`; both limits are inclusive, so drop items you already have by `id`.
 5. Answer with `messages.reply(inboundId, { text })` (WhatsApp: only within 24 hours of the customer's last message, otherwise `WINDOW_CLOSED`; use `{ template, variables }`), then call `inbound.markProcessed(inboundId)`.
 
 The data can be passed to any processing of your own; MessageGate does not process it further. Check consent and your privacy notice before you forward message text or files to third parties.

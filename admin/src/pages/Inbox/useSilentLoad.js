@@ -11,7 +11,7 @@ import { usePoll } from './usePoll';
  * @template T
  * @param {() => Promise<T>} loader - Stable loader (useCallback).
  * @param {number} intervalMs - Poll interval in milliseconds.
- * @returns {{ data: T | undefined, error: any, isLoading: boolean, reload: () => Promise<void>, refresh: () => Promise<void> }} State.
+ * @returns {{ data: T | undefined, error: any, isLoading: boolean, reload: () => Promise<void>, refresh: () => Promise<void>, setData: (value: any) => void }} State.
  */
 export function useSilentLoad(loader, intervalMs) {
   const { data, error, isLoading, reload, setData } = useLoad(loader);
@@ -31,5 +31,5 @@ export function useSilentLoad(loader, intervalMs) {
   }, [loader, setData]);
 
   usePoll(refresh, intervalMs, !isLoading);
-  return { data, error, isLoading, reload, refresh };
+  return { data, error, isLoading, reload, refresh, setData };
 }

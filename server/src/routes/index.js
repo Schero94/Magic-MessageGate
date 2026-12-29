@@ -74,7 +74,9 @@ module.exports = {
       admin('GET', '/inbound/:id/media', 'inboundMedia', 'inbound.read'),
       admin('POST', '/inbound/:id/processed', 'inboundProcessed', 'inbound.manage'),
       admin('POST', '/inbound/:id/reply', 'replyInbound', 'messages.send'),
+      admin('GET', '/conversations', 'listConversations', 'inbound.read'),
       admin('GET', '/conversations/:id', 'conversation', 'inbound.read'),
+      admin('POST', '/conversations/:id/processed', 'conversationProcessed', 'inbound.manage'),
 
       admin('POST', '/lookup', 'lookup', 'contacts.read'),
       admin('GET', '/lookup/budget', 'lookupBudget', 'contacts.read'),

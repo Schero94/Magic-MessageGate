@@ -22,7 +22,7 @@ import { ReachabilityBadge, ToneBadge } from '../../components/ui/StatusBadge';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useT } from '../../hooks/useT';
 import { CHANNELS, channelLabels } from '../../utils/channels';
-import { lastActivityAt } from '../../utils/contacts.mjs';
+import { contactName, lastActivityAt } from '../../utils/contacts.mjs';
 import { NumberCheck, RcsBadge } from './NumberCheck';
 
 /**
@@ -53,7 +53,8 @@ const Consent = ({ contact }) => {
   const channels = channelLabels(t);
   const granted = CHANNELS.filter((ch) => contact.consent?.[ch]?.status === 'granted');
   return (
-    <Typography textColor={granted.length ? 'neutral800' : 'neutral600'}>
+    // DS table cells do not wrap; a list of channels may, when the table is tight.
+    <Typography textColor={granted.length ? 'neutral800' : 'neutral600'} style={{ whiteSpace: 'normal' }}>
       {granted.length ? granted.map((ch) => channels[ch]).join(', ') : t('contacts.consent.none', 'None')}
     </Typography>
   );
@@ -98,7 +99,7 @@ export const ContactList = ({ contacts, onOpen }) => {
   const t = useT();
   const wide = useMediaQuery(useTheme().breakpoints.large);
   const unreadable = t('contacts.unreadable', 'Unreadable');
-  const nameOf = (c) => c.phoneMasked || c.waHandle || unreadable;
+  const nameOf = (c) => contactName(c) || unreadable;
   const labels = {
     contact: t('contacts.col.contact', 'Contact'),
     reach: t('contacts.col.reach', 'Reachability'),
@@ -112,7 +113,7 @@ export const ContactList = ({ contacts, onOpen }) => {
       <CardList label={t('contacts.title', 'Contacts')}>
         {contacts.map((c) => (
           <CardItem key={c.id}>
-            <ContactName masked contact={c} fallback={unreadable} />
+            <ContactName contact={c} fallback={unreadable} />
             <Reachability contact={c} />
             <Line label={labels.number}>
               <NumberCheck contact={c} />
@@ -159,7 +160,7 @@ export const ContactList = ({ contacts, onOpen }) => {
         {contacts.map((c) => (
           <Tr key={c.id} onClick={() => onOpen(c.id)} style={{ cursor: 'pointer' }}>
             <Td>
-              <ContactName masked contact={c} fallback={unreadable} />
+              <ContactName contact={c} fallback={unreadable} />
             </Td>
             <Td>
               <Reachability contact={c} />

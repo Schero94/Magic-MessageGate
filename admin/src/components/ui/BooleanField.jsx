@@ -20,9 +20,11 @@ import { getTranslation } from '../../utils/getTranslation';
  * @param {boolean} props.checked - Value.
  * @param {(checked: boolean) => void} props.onCheckedChange - Change handler.
  * @param {boolean} [props.disabled] - Read-only.
+ * @param {string} [props.onLabel] - Word for the set state when "True" does not answer the label.
+ * @param {string} [props.offLabel] - Word for the other state.
  * @returns {JSX.Element} Field.
  */
-export const BooleanField = ({ name, label, hint, error, checked, onCheckedChange, disabled }) => {
+export const BooleanField = ({ name, label, hint, error, checked, onCheckedChange, disabled, onLabel, offLabel }) => {
   const { formatMessage } = useIntl();
   return (
     <Field.Root name={name} hint={hint} error={error} maxWidth="320px">
@@ -34,8 +36,8 @@ export const BooleanField = ({ name, label, hint, error, checked, onCheckedChang
         checked={Boolean(checked)}
         onChange={(event) => onCheckedChange(event.currentTarget.checked)}
         disabled={disabled}
-        onLabel={formatMessage({ id: getTranslation('common.true'), defaultMessage: 'True' })}
-        offLabel={formatMessage({ id: getTranslation('common.false'), defaultMessage: 'False' })}
+        onLabel={onLabel || formatMessage({ id: getTranslation('common.true'), defaultMessage: 'True' })}
+        offLabel={offLabel || formatMessage({ id: getTranslation('common.false'), defaultMessage: 'False' })}
       />
       <Field.Hint />
       <Field.Error />

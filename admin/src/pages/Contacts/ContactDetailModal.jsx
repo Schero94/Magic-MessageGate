@@ -18,7 +18,7 @@ import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
 import { NumberCheck, RcsBadge } from './NumberCheck';
-import { exportFileName } from '../../utils/contacts.mjs';
+import { contactName, exportFileName } from '../../utils/contacts.mjs';
 import { downloadText } from '../../utils/download';
 
 /**
@@ -37,10 +37,10 @@ const H3 = ({ children }) => (
  * Contact detail: reachability, last activity, consent per channel,
  * blocks, Telegram link, GDPR export and erasure.
  *
- * @param {{ id: string, onClose: () => void, onChanged: () => void }} props - Props.
+ * @param {{ id: string, onClose: () => void, onChanged: () => void, onErased?: () => void }} props - `onErased` replaces the other two after an erasure.
  * @returns {JSX.Element} Modal.
  */
-export const ContactDetailModal = ({ id, onClose, onChanged }) => {
+export const ContactDetailModal = ({ id, onClose, onChanged, onErased }) => {
   const t = useT();
   const api = useApi();
   const act = useAction();
@@ -106,6 +106,7 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
       () => api.del(`/contacts/${id}`),
       t('contact.erased', 'The contact and its message contents were erased.')
     ).then(() => {
+      if (onErased) return onErased();
       onChanged();
       onClose();
     });
@@ -127,7 +128,7 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
     <Modal.Root open onOpenChange={(open) => !open && onClose()}>
       <Modal.Content aria-describedby={undefined}>
         <Modal.Header>
-          <Modal.Title>{c?.phoneMasked || c?.waHandle || t('contact.title', 'Contact')}</Modal.Title>
+          <Modal.Title>{contactName(c) || t('contact.title', 'Contact')}</Modal.Title>
         </Modal.Header>
         <Modal.Body>
           {error && !c ? (
@@ -150,13 +151,7 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
                   </Typography>
                 ) : null}
               </Flex>
-              {c.phone ? (
-                <Typography textColor="neutral800" fontWeight="semiBold">
-                  {c.phone}
-                </Typography>
-              ) : contactKindText(t, c) ? (
-                <Typography textColor="neutral600">{contactKindText(t, c)}</Typography>
-              ) : null}
+              {contactKindText(t, c) ? <Typography textColor="neutral600">{contactKindText(t, c)}</Typography> : null}
 
               <Flex direction="column" alignItems="stretch" gap={3}>
                 <H3>{t('contact.activity', 'Last activity')}</H3>
@@ -195,6 +190,8 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
                         checked={c.consent?.[channel]?.status === 'granted'}
                         disabled={!rbac.contacts.manage || busyChannel === channel}
                         onCheckedChange={(value) => setConsent(channel, value)}
+                        onLabel={t('common.yes', 'Yes')}
+                        offLabel={t('common.no', 'No')}
                       />
                     </Grid.Item>
                   ))}
