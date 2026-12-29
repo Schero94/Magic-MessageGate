@@ -15,6 +15,7 @@ const signatures = require('../utils/signatures');
 const { parsePhone } = require('../utils/phone');
 const seven = require('../adapters/seven');
 const twilio = require('../adapters/twilio');
+const { twilioKey } = require('./approvals');
 
 const META_STATUS = { sent: 'sent', delivered: 'delivered', read: 'read', played: 'read', failed: 'failed' };
 
@@ -69,7 +70,10 @@ function createWebhooks(ctx, deps) {
     let answer = null;
     if (typed && input.channel === 'sms') answer = await deps.answers.fromText(input.contact, input.text, input.at);
     else if (typed && input.channel === 'whatsapp' && input.provider === 'twilio')
-      answer = await deps.answers.fromTitle(input.contact, input.text, input.at, input.replyProviderId);
+      answer = await deps.answers.fromTitle(input.contact, input.text, input.at, {
+        accountId: input.account.id,
+        repliedTo: input.replyProviderId,
+      });
     const row = await deps.inbound.record({ ...input, ...answer });
     if (!row || !input.contact) return row;
     await deps.outbox.answered(row.reply_to_message_id);
@@ -584,6 +588,8 @@ function createWebhooks(ctx, deps) {
       rawBody,
     });
     if (!valid) return { status: 401 };
+    // The signature proves this Twilio account; it says nothing about others.
+    const owner = twilioKey(config.accountSid);
     // Repeated fields were only needed for the signature; the handler reads the first value.
     const params = Object.fromEntries(Object.entries(fields || {}).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]));
     const sid = params.MessageSid || params.SmsSid;
@@ -592,12 +598,14 @@ function createWebhooks(ctx, deps) {
       const status = String(params.MessageStatus).toLowerCase();
       const mapped = twilio.STATUS[status];
       if (mapped) {
-        await once('twilio', `st:${sid}:${status}`, async () => {
+        // Per account, so that a report of another account does not count as the real one.
+        await once('twilio', `st:${sid}:${status}:${config.accountSid}`, async () => {
           await deps.outbox.applyProviderStatus({
             providerMessageId: sid,
             status: mapped,
             at: ctx.now(),
             code: mapped === 'failed' ? `TWILIO_${Number(params.ErrorCode) || status.toUpperCase()}` : null,
+            owner,
           });
         });
       }
@@ -605,8 +613,11 @@ function createWebhooks(ctx, deps) {
     }
     if (params.From && (typeof params.Body === 'string' || Number(params.NumMedia) > 0)) {
       const from = String(params.From);
+      const message = twilioMessage(params);
+      if (message.replyProviderId && !(await deps.outbox.sentThrough(message.replyProviderId, owner)))
+        message.replyProviderId = null;
       if (/^whatsapp:/i.test(from)) {
-        await twilioWhatsapp(account, config, params, sid);
+        await twilioWhatsapp(account, config, params, sid, message);
         return { status: 200 };
       }
       const contact = await contactByPhone(from);
@@ -619,7 +630,7 @@ function createWebhooks(ctx, deps) {
         contact,
         account,
         at: ctx.now(),
-        ...twilioMessage(params),
+        ...message,
       });
       if (row) await twilioOptOut(contact, channel, params);
     }
@@ -645,16 +656,17 @@ function createWebhooks(ctx, deps) {
   /**
    * WhatsApp account a Twilio message was sent to. One Messaging Service or
    * one webhook address may serve SMS, RCS and several WhatsApp numbers, and
-   * the 24-hour window belongs to the number.
+   * the 24-hour window belongs to the number. Deactivated accounts count, so
+   * that their messages are not taken for those of another number.
    *
    * @param {object} account - Account of the webhook address.
    * @param {object} config - Its config.
    * @param {Record<string, string>} params
-   * @returns {Promise<object|null>}
+   * @returns {Promise<object|null>} Null when the number is not connected here.
    */
   async function whatsappAccountFor(account, config, params) {
     const own = account.channel === 'whatsapp' ? [account] : [];
-    const others = (await deps.accounts.forChannel('whatsapp')).filter((a) => a.id !== account.id);
+    const others = (await deps.accounts.forChannel('whatsapp', { inactive: true })).filter((a) => a.id !== account.id);
     const all = [...own, ...others]
       .filter((a) => a.provider === 'twilio')
       .map((a) => ({ account: a, config: deps.accounts.configOf(a) }))
@@ -676,17 +688,27 @@ function createWebhooks(ctx, deps) {
    * @param {object} config - Its config.
    * @param {Record<string, string>} params
    * @param {string} sid
+   * @param {object} message - From `twilioMessage`.
    * @returns {Promise<void>}
    */
-  async function twilioWhatsapp(account, config, params, sid) {
+  async function twilioWhatsapp(account, config, params, sid, message) {
     const owner = await whatsappAccountFor(account, config, params);
-    if (!owner && account.channel !== 'whatsapp') return;
+    if (!owner) {
+      // Stored under another number, the answer would leave through that one.
+      if (account.channel === 'whatsapp')
+        ctx.log.warn(
+          `[magic-messagegate] account ${account.document_id}: a WhatsApp message to a number that is not connected was ignored`
+        );
+      return;
+    }
     const settings = await deps.settings.get();
     // A person who hides the number is known by a business-scoped user ID.
-    const from = String(params.From).replace(/^whatsapp:/i, '');
+    // https://www.twilio.com/docs/whatsapp/key-concepts : `whatsapp:US.1A2B…` in both fields.
+    const bare = (value) => String(value || '').replace(/^whatsapp:/i, '');
+    const from = bare(params.From);
     const contact = await deps.contacts.upsertByWhatsapp({
       phone: from.startsWith('+') ? from : null,
-      userId: params.ExternalUserId || (from.startsWith('+') ? null : from),
+      userId: bare(params.ExternalUserId) || (from.startsWith('+') ? null : from),
       username: params.Username || null,
       country: settings.defaultCountry,
     });
@@ -698,7 +720,7 @@ function createWebhooks(ctx, deps) {
       contact,
       account: owner,
       at: ctx.now(),
-      ...twilioMessage(params),
+      ...message,
     });
     if (row) await twilioOptOut(contact, 'whatsapp', params);
   }

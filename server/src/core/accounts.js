@@ -236,8 +236,10 @@ function createAccounts(ctx) {
 
   /**
    * Checks a WhatsApp number at Twilio: whether it exists, is online and
-   * delivers replies to this server. An empty webhook address is filled in;
-   * one that belongs to another system is only reported.
+   * delivers replies to this server. An empty webhook address is filled in,
+   * and so is one of this server that no account answers any more (deleted,
+   * deactivated or another Twilio login). One that belongs to another system
+   * is only reported.
    *
    * @param {object} row
    * @param {object} config - Decrypted config.
@@ -257,10 +259,17 @@ function createAccounts(ctx) {
       if (!ok) return { status: null, webhook: 'unknown' };
       if (!sender) return { status: null, webhook: 'unknown', code: 'TWILIO_63007' };
       const { status, callbackUrl, statusCallbackUrl, sid } = sender;
-      let webhook = callbackUrl ? 'other' : 'none';
-      // Every Twilio address of this server accepts WhatsApp messages.
-      if (callbackUrl && ctx.publicUrl && callbackUrl.startsWith(`${ctx.apiBase}/webhooks/twilio/`)) webhook = 'ours';
-      else if (!callbackUrl && target && checkUrl(target).ok) {
+      const prefix = ctx.publicUrl ? `${ctx.apiBase}/webhooks/twilio/` : null;
+      const here = Boolean(callbackUrl && prefix && callbackUrl.startsWith(prefix));
+      // Every working Twilio address of this server accepts WhatsApp messages.
+      const behind = here ? await api.byWebhookPath('twilio', callbackUrl.slice(prefix.length)) : null;
+      const works =
+        Boolean(behind) &&
+        (behind.id === row.id || (Boolean(behind.is_active) && decrypt(behind).accountSid === config.accountSid));
+      let webhook = 'none';
+      if (works) webhook = 'ours';
+      else if (callbackUrl && !here) webhook = 'other';
+      else if (target && checkUrl(target).ok) {
         const set = await adapter.setSenderWebhook({ ...call, sid, callbackUrl: target, statusCallbackUrl });
         if (set.ok) webhook = 'ours';
       }
@@ -616,13 +625,15 @@ function createAccounts(ctx) {
      * Active accounts for a channel in send order (default first, then priority).
      *
      * @param {string} channel
+     * @param {{inactive?: boolean}} [options] - `inactive`: also deactivated accounts, after the active ones.
      * @returns {Promise<object[]>}
      */
-    async forChannel(channel) {
-      return ctx
+    async forChannel(channel, { inactive = false } = {}) {
+      const rows = await ctx
         .knex(T.accounts)
-        .where({ channel, is_active: true })
+        .where({ channel, ...(inactive ? {} : { is_active: true }) })
         .orderBy([{ column: 'is_default', order: 'desc' }, { column: 'priority' }, { column: 'id' }]);
+      return inactive ? [...rows.filter((r) => r.is_active), ...rows.filter((r) => !r.is_active)] : rows;
     },
 
     /**

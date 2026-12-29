@@ -52,6 +52,7 @@ import {
   textFieldOf,
   textLimitOf,
   validateTemplate,
+  submitAccounts,
   whatsappCopies,
 } from '../../utils/templates.mjs';
 import { SendMessageModal } from '../Messages/SendMessageModal';
@@ -181,10 +182,7 @@ const OneChannelEditor = () => {
   // Meta and Twilio keep and approve a WhatsApp template separately.
   const copies = saved?.channel === 'whatsapp' ? whatsappCopies(saved, waAccounts) : [];
   // An approved or waiting template is handed in again only on purpose, so its account comes last.
-  const reviewAccounts = copies
-    .filter((copy) => copy.accountId)
-    .sort((a, b) => Number(b.open) - Number(a.open))
-    .map((copy) => ({ id: copy.accountId, name: waAccounts.find((a) => a.id === copy.accountId).name }));
+  const reviewAccounts = submitAccounts(copies, waAccounts);
   // RCS and SMS accounts on Twilio share the credentials Content templates need; RCS ones first.
   const twilioAccounts = (accounts || [])
     .filter((a) => a.provider === 'twilio' && a.isActive)

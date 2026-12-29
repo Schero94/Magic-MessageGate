@@ -47,6 +47,8 @@ export function codeMessage(t, code, details = {}) {
     case 'INVALID_PHONE':
       return t('error.INVALID_PHONE', 'The phone number is not a valid mobile number.');
     case 'INVALID_REQUEST':
+      if (details.reason === 'too_long')
+        return t('error.TEXT_TOO_LONG', 'The text is too long for the WhatsApp account. Twilio takes 1600 characters.');
       return t('error.INVALID_REQUEST', 'Some input is invalid ({field}).', { field: details.field || '-' });
     case 'CONFIG_INVALID':
       return t('error.CONFIG_INVALID', 'The configuration is invalid ({field}).', { field: details.field || '-' });
@@ -103,6 +105,11 @@ export function codeMessage(t, code, details = {}) {
         "The file is larger than the channel allows. RCS with Twilio's own SMS fallback allows 5 MB, the MMS limit."
       );
     case 'ATTACHMENT_UNSUPPORTED':
+      if (details.reason === 'caption')
+        return t(
+          'error.ATTACHMENT_CAPTION',
+          'Twilio does not deliver text together with a PDF or a video. Send the text and the file one after the other.'
+        );
       return t('error.ATTACHMENT_UNSUPPORTED', 'No channel in the chain can carry this attachment.');
     case 'MEDIA_NOT_READY':
       return t('error.MEDIA_NOT_READY', 'The file is not available yet (download pending, quarantined or failed).');

@@ -77,8 +77,11 @@ const sendSchema = z
       .optional(),
   })
   .strict()
-  .refine((v) => Boolean(v.template || v.text), { message: 'template or text is required', path: ['template'] })
-  .refine((v) => !(v.buttons && v.template), { message: 'buttons only go with text', path: ['buttons'] })
+  .refine((v) => Boolean(v.template || v.text || v.attachment), {
+    message: 'template, text or attachment is required',
+    path: ['template'],
+  })
+  .refine((v) => !v.buttons || (v.text && !v.template), { message: 'buttons only go with text', path: ['buttons'] })
   .refine((v) => Boolean(v.to || v.userId || v.contactId), {
     message: 'to, userId or contactId is required',
     path: ['to'],
@@ -89,6 +92,18 @@ const PRIORITY = { high: 10, normal: 100, low: 200 };
 const NOT_ON_WHATSAPP = new Set(['META_131026', 'TWILIO_63003', 'TWILIO_63024']);
 /** The contact stopped marketing messages from this business. */
 const MARKETING_STOPPED = new Set(['META_131050', 'TWILIO_63033', 'TWILIO_63050']);
+/** Limits of an account that the caller cannot see: error and details for `refuses` codes of the adapters. */
+const ACCOUNT_LIMITS = {
+  TEXT_TOO_LONG: ['INVALID_REQUEST', { field: 'text', reason: 'too_long' }],
+  ATTACHMENT_UNSUPPORTED: ['ATTACHMENT_UNSUPPORTED', { reason: 'caption' }],
+};
+/**
+ * Marks an error that concerns one channel, not the request: the next channel may still work.
+ *
+ * @param {MessageGateError} error
+ * @returns {MessageGateError}
+ */
+const onThisChannel = (error) => Object.assign(error, { channelOnly: true });
 const HEADER_KIND = { IMAGE: 'image', VIDEO: 'video', DOCUMENT: 'document' };
 
 /**
@@ -134,6 +149,10 @@ function createSender(ctx, deps) {
   /** @param {object} contact */
   const phoneOf = (contact) => contact._e164 || deps.contacts.phoneOf(contact);
 
+  /** @param {object} contact @returns {Promise<{accounts: number[], legacy: boolean, lastAccount: number|null}>} */
+  const windowOf = async (contact) =>
+    contact.id ? deps.contacts.whatsappWindow(contact) : { accounts: [], legacy: false, lastAccount: null };
+
   /**
    * WhatsApp number through which a contact can be written to without a
    * template: the 24-hour window is per business phone number.
@@ -143,7 +162,7 @@ function createSender(ctx, deps) {
    * @returns {Promise<{open: boolean, accountId: number|null}>}
    */
   async function openWindow(contact, accountId) {
-    const window = contact.id ? await deps.contacts.whatsappWindow(contact) : { accounts: [], legacy: false };
+    const window = await windowOf(contact);
     if (accountId) return { open: window.accounts.includes(accountId) || window.legacy, accountId };
     if (!window.accounts.length) return { open: window.legacy, accountId };
     const active = new Set((await deps.accounts.forChannel('whatsapp')).map((a) => a.id));
@@ -264,6 +283,13 @@ function createSender(ctx, deps) {
       if (!session) {
         if (!able.length) return { ok: false, code: 'TEMPLATE_NOT_APPROVED' };
         if (template) accounts = able;
+        // A user ID is only valid for the Meta business portfolio of the
+        // number the person wrote to.
+        if (!accountId && !phoneOf(contact)) {
+          const { lastAccount } = await windowOf(contact);
+          const known = accounts.find((a) => a.id === lastAccount);
+          if (known) [accountId, accounts] = [known.id, [known]];
+        }
       }
     }
     let plan = null;
@@ -328,12 +354,34 @@ function createSender(ctx, deps) {
       else twilio[accountSid] = { contentSid: approval.id, contentVariables: filled.contentVariables };
     }
     const viaTwilio = Object.keys(twilio).length > 0;
-    if (!meta && !viaTwilio) throw new MessageGateError(problem.code, undefined, { field: problem.field });
+    if (!meta && !viaTwilio)
+      throw onThisChannel(new MessageGateError(problem.code, undefined, { field: problem.field }));
     return { ...payload, ...(meta ? {} : { meta: false }), ...(viaTwilio ? { twilio } : {}) };
   }
 
   /**
-   * Renders the payload for an eligible channel.
+   * Renders the payload for an eligible channel and checks that an account
+   * can carry it: Twilio takes shorter texts and no text next to a PDF or
+   * video. Leaving something out would go unnoticed.
+   *
+   * @param {string} channel
+   * @param {object} check - Result of `eligible`.
+   * @param {object} seed
+   * @param {{settings: object, dryRun: boolean}} options
+   * @returns {Promise<{payload: object, preview?: string}>}
+   * @throws {MessageGateError} MISSING_VARIABLE, INVALID_VARIABLE, INVALID_REQUEST, ATTACHMENT_UNSUPPORTED
+   */
+  async function renderFor(channel, check, seed, options) {
+    const rendered = await build(channel, check, seed, options);
+    if (channel !== 'whatsapp' || rendered.payload.kind === 'template') return rendered;
+    const reasons = check.accounts.map((account) => refusal(account, rendered.payload));
+    if (!reasons.length || !reasons.every(Boolean)) return rendered;
+    const [code, details] = ACCOUNT_LIMITS[reasons[0]];
+    throw onThisChannel(new MessageGateError(code, undefined, details));
+  }
+
+  /**
+   * Builds the payload for an eligible channel.
    *
    * @param {string} channel
    * @param {object} check - Result of `eligible`.
@@ -341,7 +389,7 @@ function createSender(ctx, deps) {
    * @param {{settings: object, dryRun: boolean}} options
    * @returns {Promise<{payload: object, preview?: string}>}
    */
-  async function renderFor(channel, check, seed, { settings, dryRun }) {
+  async function build(channel, check, seed, { settings, dryRun }) {
     const { template, accountId, file, plan, session } = check;
     const link = () => deps.attachments.createLink(file, settings.attachments.linkTtlHours, { dryRun });
     let rendered;
@@ -370,7 +418,7 @@ function createSender(ctx, deps) {
           .filter(Boolean)
           .join('\n\n');
     } else {
-      const text = engine.clean(seed.text);
+      const text = engine.clean(seed.text || '');
       if (channel === 'whatsapp') {
         if (seed.buttons?.length) {
           rendered = {
@@ -380,12 +428,7 @@ function createSender(ctx, deps) {
               buttons: seed.buttons.map((b) => ({ id: b.payload, title: engine.clean(b.title) })),
             },
           };
-        } else {
-          rendered = { payload: { kind: 'text', text: engine.safeSlice(text, 4096) } };
-          // Twilio takes shorter texts than Meta; cutting it would lose the end.
-          if (!file && check.accounts.length && check.accounts.every((a) => refusal(a, rendered.payload)))
-            throw new MessageGateError('INVALID_REQUEST', undefined, { field: 'text', reason: 'too_long' });
-        }
+        } else rendered = { payload: { kind: 'text', text: engine.safeSlice(text, 4096) } };
       } else if (channel === 'telegram') {
         rendered = { payload: { text: engine.escapeHtml(text) } };
         if (seed.buttons?.length) {
@@ -393,7 +436,7 @@ function createSender(ctx, deps) {
         }
       } else if (channel === 'rcs') rendered = { payload: { kind: 'rcs', text: engine.safeSlice(text, 1600) } };
       else rendered = { payload: { text: engine.safeSlice(text, 1600) } };
-      rendered.preview = text;
+      rendered.preview = text || null;
     }
     if (!file || !plan) return rendered;
 
@@ -434,14 +477,20 @@ function createSender(ctx, deps) {
       const url = await link();
       // The Bot API counts at most 4096 visible characters; keep room for the link.
       const text = engine.truncateTelegramText(payload.text, 4096 - url.length - 2);
-      return { ...rendered, payload: { ...payload, text: `${text}\n\n${engine.escapeHtml(url)}` } };
+      return {
+        ...rendered,
+        payload: { ...payload, text: [text, engine.escapeHtml(url)].filter(Boolean).join('\n\n') },
+      };
     }
     // Numbered answers stay the last thing in the message, after the link.
     const tail = rendered.tail ? `\n\n${rendered.tail}` : '';
     const own = tail ? payload.text.slice(0, -tail.length) : payload.text;
     const url = await link();
     const room = 1600 - url.length - 1 - tail.length;
-    return { ...rendered, payload: { text: `${engine.safeSlice(own, room)}\n${url}${tail}` } };
+    return {
+      ...rendered,
+      payload: { text: `${[engine.safeSlice(own, room), url].filter(Boolean).join('\n')}${tail}` },
+    };
   }
 
   /**
@@ -538,6 +587,7 @@ function createSender(ctx, deps) {
     const settings = await deps.settings.get();
     const given = seed.attachment ? await deps.attachments.resolve(seed.attachment) : null;
     const skipped = [];
+    const limits = new Map();
     let unusedCode = null;
     const skip = async (channel, code, field) => {
       if (await inUse({ channel, code }, seed)) skipped.push({ channel, code, ...(field ? { field } : {}) });
@@ -564,7 +614,8 @@ function createSender(ctx, deps) {
         // there to correct it (or the template changed meanwhile), and the
         // next channel may still reach the contact.
         const later = Boolean(options.fallbackOf) && error instanceof MessageGateError;
-        if (error?.code !== 'ATTACHMENT_UNSUPPORTED' && !later) throw error;
+        if (error?.code !== 'ATTACHMENT_UNSUPPORTED' && !error?.channelOnly && !later) throw error;
+        limits.set(channel, error);
         await skip(channel, error.code, error.details?.variable || error.details?.field);
         continue;
       }
@@ -605,7 +656,8 @@ function createSender(ctx, deps) {
       return { id: row.document_id, status: row.status, channel: row.channel, duplicate };
     }
     // The reasons per channel are for the log, not part of the API error.
-    throw Object.assign(new MessageGateError(skipped[0]?.code || unusedCode || 'NO_ROUTE'), { skipped });
+    const known = limits.get(skipped[0]?.channel);
+    throw Object.assign(known || new MessageGateError(skipped[0]?.code || unusedCode || 'NO_ROUTE'), { skipped });
   }
 
   /**
@@ -727,6 +779,7 @@ function createSender(ctx, deps) {
      * @returns {Promise<{dryRun: true, valid: boolean, errors: Array<{code: string, field?: string}>, chain: string[], steps: Array<{channel: string, eligible: boolean, code?: string}>, channel: string|null, account: object|null, to: string|null, payload: object|null, preview: string|null, attachment: object|null}>}
      */
     async preview(input) {
+      const limits = new Map();
       const out = {
         dryRun: true,
         valid: false,
@@ -767,7 +820,8 @@ function createSender(ctx, deps) {
           try {
             rendered = await renderFor(channel, check, seed, { settings, dryRun: true });
           } catch (error) {
-            if (error?.code !== 'ATTACHMENT_UNSUPPORTED') throw error;
+            if (error?.code !== 'ATTACHMENT_UNSUPPORTED' && !error?.channelOnly) throw error;
+            limits.set(channel, error);
             out.steps.push({ channel, eligible: false, code: error.code });
             continue;
           }
@@ -783,7 +837,9 @@ function createSender(ctx, deps) {
         if (!out.channel) {
           const failed = out.steps.filter((s) => s.code);
           const used = await Promise.all(failed.map((step) => inUse(step, seed)));
-          out.errors.push({ code: (failed.find((_, i) => used[i]) || failed[0])?.code || 'NO_ROUTE' });
+          const first = failed.find((_, i) => used[i]) || failed[0];
+          const field = limits.get(first?.channel)?.details?.field;
+          out.errors.push({ code: first?.code || 'NO_ROUTE', ...(field ? { field } : {}) });
         }
         out.valid = out.errors.length === 0;
       } catch (error) {

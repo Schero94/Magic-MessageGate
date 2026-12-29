@@ -85,8 +85,11 @@ async function claimOnce(knex, provider, eventKey, now = Date.now()) {
   try {
     await knex(T.receipts).insert({ event_key: key, provider, received_at: now });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // Only a stored key means "seen before". Any other error has to reach the
+    // provider, which then sends the event again.
+    if (await knex(T.receipts).where('event_key', key).first('event_key')) return false;
+    throw error;
   }
 }
 

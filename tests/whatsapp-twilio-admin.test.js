@@ -69,7 +69,7 @@ test('connect: the notice about replies names the place in the Twilio Console, o
 });
 
 test('templates: one copy per provider, and only those that can be handed in are open', async () => {
-  const { whatsappCopies } = await load('utils/templates.mjs');
+  const { submitAccounts, whatsappCopies } = await load('utils/templates.mjs');
   const meta = { id: 'm', name: 'Support', channel: 'whatsapp', provider: 'meta', config: {} };
   const twilio = { id: 't', name: 'Shop', channel: 'whatsapp', provider: 'twilio', config: { accountSid: SID } };
   const second = { id: 's', name: 'Service', channel: 'whatsapp', provider: 'twilio', config: { accountSid: OTHER } };
@@ -110,6 +110,27 @@ test('templates: one copy per provider, and only those that can be handed in are
     ['Meta', 'REJECTED', false, null],
   ]);
   assert.deepEqual(short({}, []), [], 'answers of an older server');
+
+  // Two Meta accounts can belong to different businesses: both stay selectable, what is still missing comes first.
+  const accounts = [{ ...meta, id: 'm1', name: 'Berlin' }, { ...meta, id: 'm2', name: 'Hamburg' }, twilio, sms];
+  const choice = (approvals) =>
+    submitAccounts(whatsappCopies({ approvals }, accounts), accounts).map((a) => [a.id, a.name, a.open]);
+  assert.deepEqual(choice([]), [
+    ['m1', 'Berlin', true],
+    ['m2', 'Hamburg', true],
+    ['t', 'Shop', true],
+  ]);
+  assert.deepEqual(choice([{ provider: 'meta', status: 'APPROVED', reason: null }]), [
+    ['t', 'Shop', true],
+    ['m1', 'Berlin', false],
+    ['m2', 'Hamburg', false],
+  ]);
+});
+
+test('accounts: a login typed before "Same as …" was chosen is dropped, the rest of the form stays', async () => {
+  const { withoutLoginValues } = await load('utils/providers.mjs');
+  const typed = { accountSid: OTHER, authToken: 'x', apiKeySid: 'y', from: '+4930111111' };
+  assert.deepEqual(withoutLoginValues(typed), { from: '+4930111111' });
 });
 
 test('errors: the reason of a refused request never replaces the error code', async () => {

@@ -136,7 +136,7 @@ There are two ways, and your code is the same for both:
 | Who bills you        | Meta                                                                      | Twilio: Meta's price plus a fee of its own per message, sent or received ([pricing](https://www.twilio.com/en-us/whatsapp/pricing)) |
 | A good choice when   | WhatsApp is your main channel, or you want to keep using the Business App | SMS or RCS already run through Twilio, or you want one provider and one invoice for all three                                       |
 | Text inside 24 hours | up to 4,096 characters                                                    | up to 1,600 characters                                                                                                              |
-| Files                | images 5 MB, videos 16 MB, PDFs 100 MB                                    | up to 16 MB; the name of a PDF comes from its web address                                                                           |
+| Files                | images 5 MB, videos 16 MB, PDFs 100 MB                                    | up to 16 MB; no text next to a PDF or video; the name of a PDF comes from its web address                                           |
 
 You can also connect both, for example as a backup. A WhatsApp number belongs to one provider at a time, so this takes two numbers. Meta reviews the templates in both cases, but each provider keeps its own copy: submit a template once for each, and the editor shows both states. The default account sends; when it can't, for example because its token has expired or its copy isn't approved, the other one takes over. Replies always leave through the number the contact wrote to.
 
@@ -195,9 +195,11 @@ Then, in **Accounts → Connect a channel → WhatsApp with Meta**, pick one of 
 #### WhatsApp through Twilio
 
 1. Register your number in the Twilio Console under **Messaging → Senders → WhatsApp senders** ([guide](https://www.twilio.com/docs/whatsapp/self-sign-up)). To try it first, use the [Twilio sandbox](https://www.twilio.com/docs/whatsapp/sandbox) with the number `+14155238886`; it only reaches phones that joined it within the last three days.
-2. **Accounts → Connect a channel → WhatsApp with Twilio**. If Twilio is already connected for SMS or RCS, MessageGate takes over that login and only needs the number. A Messaging Service works instead of a number.
+2. **Accounts → Connect a channel → WhatsApp with Twilio**. If Twilio is already connected for SMS or RCS, MessageGate takes over that login and only needs the number. A Messaging Service works instead of a number, as long as it has only one WhatsApp sender.
 3. MessageGate tests the connection and enters its webhook URL at Twilio, so that replies arrive. An address that is already set there is never replaced. For a Messaging Service or the sandbox, enter the URL once in the Twilio Console; the account card says where.
 4. Open a template and choose **Submit to Meta** with the Twilio account. Twilio does not report the decision on its own, so MessageGate asks for it every few minutes. Templates for one-time codes are created in the Twilio Console and imported with **Sync templates**.
+
+Connect every WhatsApp number that points to MessageGate. Messages to a number that isn't connected are ignored, with a warning in the log.
 
 Buttons, lists and links inside the 24-hour window work as with Meta. Twilio needs a stored form for them, so MessageGate creates one per kind of message (named `mg_window_…` in the Twilio Console). It contains no message text and is used again.
 
@@ -266,7 +268,7 @@ await messages.send({
 const detail = await messages.get(id); // status, timeline, sent text, replies
 ```
 
-**Attachments.** Add `attachment: { fileId }` (media library) or `attachment: { url: 'https://…', mimeType: 'application/pdf' }`. JPEG, PNG, PDF and MP4 are allowed. WhatsApp, RCS and Telegram send the file; SMS gets a signed link valid for 72 hours (Settings → Inbox and files). A channel that can't carry the file (too large, wrong type) is skipped. Only a reference is stored, never the file.
+**Attachments.** Add `attachment: { fileId }` (media library) or `attachment: { url: 'https://…', mimeType: 'application/pdf' }`. JPEG, PNG, PDF and MP4 are allowed. WhatsApp, RCS and Telegram send the file; SMS gets a signed link valid for 72 hours (Settings → Inbox and files). A channel that can't carry the file (too large, wrong type) is skipped. The text is optional. WhatsApp through Twilio can't show text next to a PDF or a video, so MessageGate uses the next channel or refuses the message; send the file and the text one after the other. Only a reference is stored, never the file.
 
 **Dry run.** `messages.send(input, { dryRun: true })` returns the channel chain, which channels can be used and why not, the account and the rendered payload, without sending or charging anything. Handy in tests and before a campaign.
 
@@ -759,10 +761,10 @@ const result = await mg.service('messages').send({
 | `contactId`            | string                                                     | alternative to `to`                                                                                                                                                                                                         |
 | `email`                | string                                                     | used only by the opt-in e-mail fallback (Magic Mail)                                                                                                                                                                        |
 | `channel`              | `auto` \| `whatsapp` \| `rcs` \| `telegram` \| `sms`       | default `auto` = routing rules, then the default chain (`rcs → whatsapp → telegram → sms`)                                                                                                                                  |
-| `template`             | string `^[a-z][a-z0-9_]{0,119}$`                           | template key; `template` or `text` is required                                                                                                                                                                              |
+| `template`             | string `^[a-z][a-z0-9_]{0,119}$`                           | template key; `template`, `text` or `attachment` is required                                                                                                                                                                |
 | `language`             | string, e.g. `de`, `pt_BR`                                 | picks the template variant                                                                                                                                                                                                  |
 | `variables`            | object, ≤ 50 keys, values string ≤ 1024 / number / boolean | validated against the template's variable definitions                                                                                                                                                                       |
-| `text`                 | string 1–4096                                              | free text (WhatsApp only inside the 24-hour window)                                                                                                                                                                         |
+| `text`                 | string 1–4096                                              | free text (WhatsApp only inside the 24-hour window); optional with an `attachment`                                                                                                                                          |
 | `buttons`              | 1–3 × `{ payload, title }`                                 | only with `text`: WhatsApp reply buttons, Telegram inline keyboard; `payload` `^[A-Za-z0-9_.:-]{1,64}$`, `title` ≤ 20                                                                                                       |
 | `attachment`           | `{ fileId }` or `{ url, mimeType? }`, optional `filename`  | see "Attachments"                                                                                                                                                                                                           |
 | `idempotencyKey`       | string 1–200                                               | scoped per caller (API token or service)                                                                                                                                                                                    |
@@ -779,7 +781,7 @@ Unknown fields are rejected (`INVALID_REQUEST`). `dryRun` is an option (service)
 
 ### Channel chain and RCS
 
-`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (`rcs → whatsapp → telegram → sms`; a saved chain stays as it is, except that saving the settings refuses a new chain with SMS before another channel). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned from Meta 131026 or Twilio 63024), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
+`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (`rcs → whatsapp → telegram → sms`; a saved chain stays as it is, except that saving the settings refuses a new chain with SMS before another channel). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned from Meta 131026 or Twilio 63024), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible, text too long for the account or an empty value Twilio does not accept. `send()` throws such an error only when no other channel works. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
 
 What is known before sending: Telegram reaches only contacts who linked their chat (`NOT_LINKED` otherwise). For WhatsApp and RCS there is no official check in advance, so the attempt itself is the check, and its result is remembered (WhatsApp 30 days or until the contact writes, RCS 72 hours).
 
@@ -811,13 +813,14 @@ Limits: text 1024 characters, 10 answers with titles up to 20 characters, 5 link
 
 **Answers are the same on every channel.** A tap, a vote and a typed number arrive as `kind: 'button'` with `buttonPayload` and `buttonTitle`:
 
-| Contact does                          | `buttonPayload` | `replyMatch`                                                          | `text`                   |
-| ------------------------------------- | --------------- | --------------------------------------------------------------------- | ------------------------ |
-| taps "Yes" on WhatsApp or Telegram    | `yes`           | `quoted`                                                              | as the provider sends it |
-| taps "Yes" on RCS                     | `yes`           | `quoted` when Twilio sends `OriginalRepliedMessageSid`, else `recent` | as the provider sends it |
-| votes for "Mon" and "Wed" on Telegram | `mon,wed`       | `quoted`                                                              | `null`                   |
-| writes `1`, `1.` or `Yes` by SMS      | `yes`           | `recent`                                                              | the typed text           |
-| writes `1 3` by SMS (several allowed) | `mon,wed`       | `recent`                                                              | the typed text           |
+| Contact does                           | `buttonPayload` | `replyMatch`                                                          | `text`                   |
+| -------------------------------------- | --------------- | --------------------------------------------------------------------- | ------------------------ |
+| taps "Yes" on WhatsApp or Telegram     | `yes`           | `quoted`                                                              | as the provider sends it |
+| taps "Yes" on RCS                      | `yes`           | `quoted` when Twilio sends `OriginalRepliedMessageSid`, else `recent` | as the provider sends it |
+| votes for "Mon" and "Wed" on Telegram  | `mon,wed`       | `quoted`                                                              | `null`                   |
+| writes `1`, `1.` or `Yes` by SMS       | `yes`           | `recent`                                                              | the typed text           |
+| types `Yes` on WhatsApp through Twilio | `yes`           | `quoted`, else `recent` when it is the newest message                 | the typed text           |
+| writes `1 3` by SMS (several allowed)  | `mon,wed`       | `recent`                                                              | the typed text           |
 
 A changed Telegram vote arrives as a new inbound message; a withdrawn one is ignored. The meaning of the numbers is stored with the sent message, so editing the template later changes nothing. An SMS that is no answer stays `kind: 'text'`, and opt-out keywords win over answers. Answers by SMS need a sender that can receive (a phone number, not a name).
 
@@ -830,13 +833,14 @@ RCS goes through a Twilio Messaging Service that holds your approved RCS sender 
 A WhatsApp account has `provider: 'meta'` or `'twilio'`. `send()`, events, answers, windows and statuses are the same for both, so app code never has to know the provider. Admins can connect both; pass `accountId` only to force one.
 
 - **Approval.** Meta reviews the templates of both providers, but each provider keeps its own copy. The template DTO lists them: `approvals: [{ provider: 'meta', status, reason }, { provider: 'twilio', owner: 'AC…', contentSid: 'HX…', status, reason }]`. `approvalStatus` is the best of them, so `APPROVED` means that at least one account can send. `POST /templates/:id/submit` with `{ accountId }` submits to the provider of that account.
-- **Which account sends.** The default one, then by priority, among the accounts whose provider approved the template. If it fails because of the account (expired token, number not registered, daily limit), the next one sends the same message. With an explicit `accountId` nothing else is tried; if its copy is not approved, the call fails with `TEMPLATE_NOT_APPROVED`. Inside the 24-hour window, free text and answers go through the number the contact wrote to.
+- **Which account sends.** The default one, then by priority, among the accounts whose provider approved the template. If it fails because of the account (expired token, number not registered, daily limit) or because its copy of the template was paused or deleted, the next one sends the same message. With an explicit `accountId` nothing else is tried; if its copy is not approved, the call fails with `TEMPLATE_NOT_APPROVED`. Inside the 24-hour window, free text and answers go through the number the contact wrote to. So do templates to a contact known only by a WhatsApp user ID, because that ID is only valid for the business it was written to.
 - **Status changes.** Meta reports them by webhook. Twilio has no webhook for them, so MessageGate asks: every 5 minutes while a template waits, every 6 hours once it is approved, every hour while it is paused. `messagegate.template.status-changed` carries `provider: 'twilio'` for these.
-- **Variables.** Twilio refuses empty values. If an optional variable is empty, the message goes through Meta when Meta approved the template too; otherwise the call fails with `MISSING_VARIABLE`.
-- **Files.** Up to 16 MB through Twilio, and the name of a document comes from its URL. In a template with a file header, the file must be on the same domain as the sample Meta approved, because only the path is variable.
-- **Free text.** Up to 1,600 characters through Twilio, 4,096 through Meta. A longer text is refused with `INVALID_REQUEST` (`details.reason: 'too_long'`).
+- **Variables.** Twilio refuses empty values. If an optional variable is empty, the message goes through Meta when Meta approved the template too; otherwise WhatsApp is skipped, and without another channel the call fails with `MISSING_VARIABLE`.
+- **Files.** Up to 16 MB through Twilio, and the name of a document comes from its URL. [Twilio drops the text](https://www.twilio.com/docs/messaging/api/message-resource) next to a PDF or a video, so MessageGate never sends the two together there: Meta or the next channel takes the message, otherwise the call fails with `ATTACHMENT_UNSUPPORTED` (`details.reason: 'caption'`). Send the file without `text` and the text on its own. Pictures keep their text. In a template with a file header, the file must be on the same domain as the sample Meta approved, because only the path is variable.
+- **Free text.** Up to 1,600 characters through Twilio, 4,096 through Meta. For a longer text the next channel is used, otherwise the call fails with `INVALID_REQUEST` (`details.reason: 'too_long'`).
 - **Buttons, lists and links in the window.** Twilio needs a Content resource for them. MessageGate creates one per form (`mg_window_…`), without message text, and uses it for every message of that form.
-- **Contacts.** Twilio passes on usernames and business-scoped user IDs like Meta, and `STOP` revokes consent for WhatsApp.
+- **Several numbers.** Connect every WhatsApp number whose messages point to MessageGate; the number that was written to decides, not the webhook URL. A deactivated account still receives. Messages to a number that is not connected are ignored with a warning in the log. With a Messaging Service that holds several WhatsApp senders, Twilio picks the sender, so enter the number instead.
+- **Contacts.** Twilio passes on usernames and business-scoped user IDs like Meta, and `STOP` revokes consent for WhatsApp. A marketing stop (`MARKETING_STOPPED`) ends when Meta reports that the contact allows them again, or when you revoke the WhatsApp consent and grant it again. Twilio does not report that somebody allows marketing messages again.
 
 ### Attachments
 
@@ -845,14 +849,14 @@ A WhatsApp account has `provider: 'meta'` or `'twilio'`. `send()`, events, answe
 | media library | `{ fileId, filename? }`         | file exists, MIME allow-list, first bytes match the type (local files), public URL = `publicUrl` + file URL                                            |
 | URL           | `{ url, mimeType?, filename? }` | `https:` only, no credentials, port 443, no local, private, loopback, link-local or CGNAT host; type from `mimeType` or the extension; they must match |
 
-Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. How each channel carries the file:
+Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. An attachment can go out without `text`; SMS then contains only the link. How each channel carries the file:
 
-| Channel  | Carries                                                                                                                                         | Limit                                                      |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| WhatsApp | free text → image, video or document message with caption (≤ 1024); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB (16 MB through Twilio) |
-| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB (5 MB with `twilioFallback`)                         |
-| Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link               | photo 5 MB, PDF 20 MB                                      |
-| SMS      | a signed, expiring download link appended to the text                                                                                           | –                                                          |
+| Channel  | Carries                                                                                                                                                                          | Limit                                                      |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| WhatsApp | free text → image, video or document message with caption (≤ 1024; through Twilio only with images); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB (16 MB through Twilio) |
+| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                                                     | 16 MB (5 MB with `twilioFallback`)                         |
+| Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link                                                | photo 5 MB, PDF 20 MB                                      |
+| SMS      | a signed, expiring download link appended to the text                                                                                                                            | –                                                          |
 
 A channel that cannot carry the file is skipped (`ATTACHMENT_TOO_LARGE`, `ATTACHMENT_TYPE_NOT_ALLOWED`, `ATTACHMENT_UNSUPPORTED`). Only a reference (file id or URL, name, type) is stored, encrypted; never the file. Signed links look like `https://<publicUrl>/api/magic-messagegate/files/<id>.<expiry>.<HMAC>`, are valid `attachments.linkTtlHours` (72) and are rate limited per IP; every invalid, expired or tampered link answers the same `404`. Media-library files on a remote upload provider (S3, …) and URL attachments are answered with a redirect to their public URL; local files are streamed as downloads (`Content-Disposition: attachment`, `nosniff`, sandbox CSP).
 
@@ -1197,7 +1201,7 @@ strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
 | `PHONE_REQUIRED`              | 409  | WhatsApp authentication template to a contact known only by its WhatsApp user ID                                   |
 | `MARKETING_STOPPED`           | 409  | WhatsApp marketing template to a contact who stopped marketing messages (Meta 131050, Twilio 63033 or 63050)       |
 | `NUMBER_INACTIVE`             | 409  | HLR says the number is not assigned (`lookup.blockInactiveNumbers`)                                                |
-| `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment                                                                   |
+| `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment, or not together with the text (`details.reason: 'caption'`)      |
 | `MEDIA_NOT_READY`             | 409  | inbound file pending, quarantined or failed (`details.status`, `details.code`)                                     |
 | `MEDIA_NOT_STORED`            | 409  | inbound files are not stored (`inboundMedia.storage: 'none'`)                                                      |
 | `DEADLINE_PASSED`             | 409  | `notAfter` has passed                                                                                              |

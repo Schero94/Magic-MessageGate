@@ -71,25 +71,26 @@ const asButton = (options) => ({
  */
 function createAnswers(ctx, deps) {
   /**
-   * Newest message to a contact that asked something and may be answered.
+   * Newest message to a contact that may be answered now.
    *
    * @param {object} contact
    * @param {string[]} channels
    * @param {number} at - When the answer was received.
+   * @param {object} filter - `{ question: true }`: only messages that asked something; `{ accountId }`: only from this account.
    * @returns {Promise<object|undefined>}
    */
-  async function lastQuestion(contact, channels, at) {
+  async function lastMessage(contact, channels, at, { question = false, accountId = null }) {
     const settings = await deps.settings.get();
-    return ctx
+    const q = ctx
       .knex(T.messages)
       .where('contact_id', contact.id)
       .whereIn('channel', channels)
       .whereIn('status', ['sent', 'delivered', 'read', 'uncertain'])
-      .whereNotNull('answers_sealed')
       .andWhere('created_at', '>=', at - settings.inbound.replyWindowHours * 3_600_000)
-      .andWhere('created_at', '<=', at + CLOCK_SKEW_MS)
-      .orderBy('id', 'desc')
-      .first();
+      .andWhere('created_at', '<=', at + CLOCK_SKEW_MS);
+    if (question) q.whereNotNull('answers_sealed');
+    if (accountId) q.where('account_id', accountId);
+    return q.orderBy('id', 'desc').first();
   }
 
   return {
@@ -105,7 +106,7 @@ function createAnswers(ctx, deps) {
      * @returns {Promise<{kind: 'button', buttonPayload: string, buttonTitle: string, replyMessageDocumentId: string, replyMatch: 'recent'}|null>}
      */
     async fromText(contact, text, at) {
-      const row = await lastQuestion(contact, ['sms', 'rcs'], at);
+      const row = await lastMessage(contact, ['sms', 'rcs'], at, { question: true });
       // "1" always means the newest question, even when it had fewer options.
       const answers = row ? deps.outbox.answersOf(row) : null;
       if (!answers) return null;
@@ -120,19 +121,23 @@ function createAnswers(ctx, deps) {
     },
 
     /**
-     * WhatsApp text through Twilio that is exactly one of the answers offered.
+     * WhatsApp text through Twilio that is exactly one of the answers
+     * offered. Unlike a number in an SMS, a word such as "Yes" can answer any
+     * message, so it only counts for the newest one from the number that was
+     * written to, or for the one it quotes.
      *
      * @param {object} contact - Contact row.
      * @param {string} text
      * @param {number} at - When it was received.
-     * @param {string|null} repliedTo - Provider id of the message it quotes, when Twilio names it.
+     * @param {{accountId: number, repliedTo: string|null}} where - Account that was written to; provider id of the
+     *   message it quotes, when Twilio names it.
      * @returns {Promise<{kind: 'button', buttonPayload: string, buttonTitle: string, replyMessageDocumentId: string, replyMatch: 'recent'|'quoted'}|null>}
      */
-    async fromTitle(contact, text, at, repliedTo) {
+    async fromTitle(contact, text, at, { accountId, repliedTo }) {
       const quoted = repliedTo
         ? await ctx.knex(T.messages).where({ provider_message_id: repliedTo, contact_id: contact.id }).first()
         : null;
-      const row = quoted || (await lastQuestion(contact, ['whatsapp'], at));
+      const row = quoted || (await lastMessage(contact, ['whatsapp'], at, { accountId }));
       const answers = row ? deps.outbox.answersOf(row) : null;
       const option = answers?.options.find((o) => plain(o.title) === plain(text));
       if (!option) return null;

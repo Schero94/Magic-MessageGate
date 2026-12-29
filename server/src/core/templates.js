@@ -18,7 +18,7 @@ const { T } = require('../store/schema');
 const { MessageGateError } = require('../utils/errors');
 const engine = require('../utils/template-engine');
 const { newId, parseJson } = require('./context');
-const { summary } = require('./approvals');
+const { summary, reviewed } = require('./approvals');
 
 const { numberedAnswers, defaultPrompt } = require('../shared/compose.mjs');
 
@@ -65,16 +65,6 @@ const answersContent = z
       .max(10),
   })
   .strict();
-
-/**
- * What a provider stores and approves. The answers are our own notes on the
- * buttons and the text (list label, way back from "1"), so changing only them
- * must not cost an approval.
- *
- * @param {object} content
- * @returns {object}
- */
-const reviewed = ({ answers: _answers, ...content }) => content;
 
 /**
  * @param {object} answers

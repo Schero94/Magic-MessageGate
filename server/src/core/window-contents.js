@@ -37,9 +37,10 @@ function createWindowContents(ctx) {
       return made;
     } catch (error) {
       // Another process was faster: use its resource and remove the double.
-      const winner = await ctx.knex(T.windowContents).where(key).first();
-      if (!winner) throw error;
+      const find = () => ctx.knex(T.windowContents).where(key).first();
+      const winner = await find().catch(() => null);
       await adapter.deleteContent({ ...call, sid: made.sid }).catch(() => {});
+      if (!winner) throw error;
       return { ok: true, sid: winner.remote_id, code: null };
     }
   }
@@ -57,7 +58,10 @@ function createWindowContents(ctx) {
       if (!pending.has(key))
         pending.set(
           key,
-          create(config, content).finally(() => pending.delete(key))
+          create(config, content)
+            // Nothing was sent yet: the message can be tried again.
+            .catch((error) => ({ ok: false, sid: null, code: String(error?.code || 'STORAGE_ERROR') }))
+            .finally(() => pending.delete(key))
         );
       const { ok, sid, code, outcome } = await pending.get(key);
       if (ok) return { payload: { contentSid: sid, contentVariables: content.contentVariables }, shape: content.shape };

@@ -468,6 +468,8 @@ const COLUMNS = [
   // 1.8: approvals of a WhatsApp template at providers other than Meta, JSON
   // by `provider:owner` (Twilio account). Meta keeps `approval_status`.
   [T.templates, 'approvals', (t) => t.text('approvals')],
+  // 1.8: who signed an early report (`twilio:AC…`), checked when it is applied.
+  [T.earlyStatuses, 'owner', (t) => t.string('owner', 64)],
 ];
 
 /**

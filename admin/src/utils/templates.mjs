@@ -444,6 +444,24 @@ export function whatsappCopies(template, accounts) {
 }
 
 /**
+ * Accounts a WhatsApp template can be handed in with, those still missing an
+ * approval first: every Meta account, as two can belong to different
+ * WhatsApp Business accounts, and one account per Twilio login.
+ *
+ * @param {ReturnType<typeof whatsappCopies>} copies - Copies of the template.
+ * @param {object[]} accounts - Active accounts, preferred ones first.
+ * @returns {Array<{ id: string, name: string, open: boolean }>}
+ */
+export function submitAccounts(copies, accounts) {
+  const copyOf = (a) =>
+    a.provider === 'meta' ? copies.find((c) => c.key === 'meta') : copies.find((c) => c.accountId === a.id);
+  return accounts
+    .filter((a) => a.channel === 'whatsapp' && copyOf(a))
+    .map((a) => ({ id: a.id, name: a.name, open: copyOf(a).open }))
+    .sort((a, b) => Number(b.open) - Number(a.open));
+}
+
+/**
  * What a Meta template status means for sending, shown next to the badge in
  * the editor. FLAGGED still sends (SENDABLE in core/sender.js); PAUSED and DISABLED do not. Meta's
  * REINSTATED, UNARCHIVED and LOCKED events are not statuses of their own:

@@ -147,6 +147,13 @@ export function twilioLogins(accounts) {
 export const withoutLogin = (fields) => fields.filter((field) => !TWILIO_LOGIN.has(field.name));
 
 /**
+ * @param {Record<string, string | boolean>} values - Form values of a Twilio account.
+ * @returns {Record<string, string | boolean>} The values that are not part of its login.
+ */
+export const withoutLoginValues = (values) =>
+  Object.fromEntries(Object.entries(values).filter(([name]) => !TWILIO_LOGIN.has(name)));
+
+/**
  * Validates the credential form.
  *
  * @param {string} provider - Provider id.

@@ -72,7 +72,13 @@ function createTwilioTemplates(ctx, deps) {
     const result = await changeApproval(ctx, row.id, key, (entry) => {
       if (entry?.id !== sid) return null;
       const next = status === 'DRAFT' ? entry.status : status || entry.status;
-      return { ...entry, status: next, reason: next === entry.status ? entry.reason : reason, checkedAt: ctx.now() };
+      return {
+        ...entry,
+        status: next,
+        // Meta's own reason is worth more than the code of a failed message.
+        reason: reason || (next === entry.status ? entry.reason : null),
+        checkedAt: ctx.now(),
+      };
     });
     if (result && result.before.status !== result.after.status)
       ctx.emit('messagegate.template.status-changed', {
@@ -269,20 +275,24 @@ function createTwilioTemplates(ctx, deps) {
     },
 
     /**
-     * Learns from a failed message that Meta stopped its template.
+     * Learns from a refused or failed message that Meta stopped the template
+     * at the account that sent it. Copies at other accounts are separate.
      *
-     * @param {object} message - Message row.
+     * @param {object} message - Message row, with the account that sent it.
      * @param {string} code
      * @param {object|null} payload - What was sent.
      * @returns {Promise<void>}
      */
     async learn(message, code, payload) {
       const status = STATUS_FROM_ERROR[code];
-      if (!status || message.channel !== 'whatsapp' || !message.template_id) return;
-      const row = await ctx.knex(T.templates).where('id', message.template_id).first();
-      for (const [owner, { contentSid }] of Object.entries(payload?.twilio || {}))
-        if (row && remoteOf(row)[twilioKey(owner)]?.id === contentSid)
-          await store(row, twilioKey(owner), contentSid, { status, reason: code });
+      if (!status || message.channel !== 'whatsapp' || !message.template_id || !message.account_id) return;
+      const account = await deps.accounts.getRowById(message.account_id);
+      if (account?.provider !== 'twilio') return;
+      const { accountSid } = deps.accounts.configOf(account);
+      const contentSid = payload?.twilio?.[accountSid]?.contentSid;
+      const row = contentSid && (await ctx.knex(T.templates).where('id', message.template_id).first());
+      if (row && remoteOf(row)[twilioKey(accountSid)]?.id === contentSid)
+        await store(row, twilioKey(accountSid), contentSid, { status, reason: code });
     },
   };
 }

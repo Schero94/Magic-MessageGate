@@ -6,8 +6,11 @@
  * Meta's answer is stored in the template's own columns, as before. Twilio
  * keeps its own copy of a template and gets its own approval, so the column
  * `approvals` holds one entry per Twilio account:
- * `{ "twilio:AC…": { id, status, reason, order, mediaBase, at, checkedAt } }`.
+ * `{ "twilio:AC…": { id, of, status, reason, order, mediaBase, at, checkedAt } }`.
+ * `of` identifies the content that was handed in: an entry for another text
+ * never counts, whoever changed the template.
  */
+const crypto = require('node:crypto');
 const { T } = require('../store/schema');
 const { affected } = require('../store/coordination');
 const { parseJson } = require('./context');
@@ -23,10 +26,33 @@ const rank = (status) => (BEST_FIRST.includes(status) ? BEST_FIRST.indexOf(statu
 const twilioKey = (accountSid) => `twilio:${accountSid}`;
 
 /**
+ * What a provider stores and approves. The answers are our own notes on the
+ * buttons and the text (list label, way back from "1"), so changing only them
+ * must not cost an approval.
+ *
+ * @param {object} content
+ * @returns {object}
+ */
+const reviewed = ({ answers: _answers, ...content }) => content;
+
+/** @param {object} row - Template row. @returns {string} Identifies what a provider would review. */
+const fingerprint = (row) =>
+  crypto
+    .createHash('sha256')
+    .update(JSON.stringify([row.category, reviewed(parseJson(row.content, {}))]))
+    .digest('hex')
+    .slice(0, 32);
+
+/**
  * @param {object} row - Template row.
  * @returns {Record<string, {id: string, status: string, reason: string|null, order: string[], mediaBase: string|null, at: number, checkedAt: number}>}
  */
-const remoteOf = (row) => parseJson(row.approvals, null) || {};
+function remoteOf(row) {
+  const entries = Object.entries(parseJson(row.approvals, null) || {});
+  if (!entries.length) return {};
+  const of = fingerprint(row);
+  return Object.fromEntries(entries.filter(([, entry]) => entry.of === of));
+}
 
 /**
  * What the admin and the API see.
@@ -64,7 +90,8 @@ const statusAt = (row, account, config) =>
 
 /**
  * Changes one entry. Two processes may work on different entries of the same
- * template, so the write only counts when nobody wrote in between.
+ * template, so the write only counts when nobody wrote in between. An edit
+ * of the text raises the version, and this answer then belongs to the old text.
  *
  * @param {import('./context').CoreContext} ctx
  * @param {number} templateId
@@ -79,12 +106,12 @@ async function changeApproval(ctx, templateId, key, change) {
     const all = remoteOf(row);
     const after = change(all[key], row);
     if (!after) return null;
-    const q = ctx.knex(T.templates).where('id', row.id);
+    const q = ctx.knex(T.templates).where({ id: row.id, version: row.version });
     if (row.approvals === null || row.approvals === undefined) q.whereNull('approvals');
     else q.where('approvals', row.approvals);
     const changed = all[key]?.status !== after.status;
     const written = await q.update({
-      approvals: JSON.stringify({ ...all, [key]: after }),
+      approvals: JSON.stringify({ ...all, [key]: { ...after, of: fingerprint(row) } }),
       ...(changed ? { updated_at: ctx.now() } : {}),
     });
     if (affected(written) === 1) return { row, before: all[key], after };
@@ -92,4 +119,4 @@ async function changeApproval(ctx, templateId, key, change) {
   return null;
 }
 
-module.exports = { SENDABLE, twilioKey, remoteOf, summary, statusAt, changeApproval };
+module.exports = { SENDABLE, reviewed, twilioKey, remoteOf, summary, statusAt, changeApproval };

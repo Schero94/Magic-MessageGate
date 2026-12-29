@@ -36,6 +36,7 @@ import {
   webhookHint,
   whatsappSenderNotice,
   withoutLogin,
+  withoutLoginValues,
 } from '../../utils/providers.mjs';
 import { reasonText } from '../../utils/reasons';
 
@@ -334,8 +335,12 @@ export const AccountWizard = ({ mode, account, accounts, onClose, onSaved }) => 
     }
     onSaved();
     setCurrent(saved);
-    // A login taken over from another account belongs to this one now, so "Correct the credentials" shows it.
-    setForm((prev) => ({ ...prev, values: { ...saved.config, ...prev.values } }));
+    // A login taken over from another account belongs to this one now, so
+    // "Correct the credentials" shows it, not one typed before that choice.
+    setForm((prev) => ({
+      ...prev,
+      values: { ...saved.config, ...(reuseLogin ? withoutLoginValues(prev.values) : prev.values) },
+    }));
     setResult({ account: saved, test, ...extra });
     go('result');
   };

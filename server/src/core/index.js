@@ -64,6 +64,7 @@ function createCore(input) {
     attachments,
   });
   outbox.setFailureHandler((row, code) => sender.onFailure(row, code));
+  outbox.setTemplateRefusedHandler((row, code, payload) => twilioTemplates.learn(row, code, payload));
   const inbound = createInbound(ctx, { settings, accounts, contacts, attachments });
   const answers = createAnswers(ctx, { settings, contacts, outbox });
   const webhooks = createWebhooks(ctx, { settings, accounts, templates, contacts, outbox, inbound, answers });

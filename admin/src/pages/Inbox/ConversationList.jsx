@@ -74,6 +74,7 @@ function previewText(t, last) {
   if (last.kind === 'button')
     return last.buttonTitle || last.buttonPayload || t('inbox.button.tapped', 'Tapped a button');
   if (last.text) return plainMessage(last);
+  if (last.attachment) return last.attachment.filename || t('inbox.media.file', 'File');
   if (last.templateKey) return t('inbox.outbound.template', 'Template {key}', { key: last.templateKey });
   return t('inbox.noText', 'No text stored.');
 }

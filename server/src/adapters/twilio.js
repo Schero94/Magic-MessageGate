@@ -88,6 +88,8 @@ const ACCOUNT_CODES = new Set([
  * known everywhere at Twilio for up to ten minutes (63053).
  */
 const LATER_CODES = new Set([20429, 21611, 63017, 63018, 63053]);
+/** This account's copy of the template is rejected, paused, disabled or gone. */
+const TEMPLATE_CODES = new Set([21655, 63040, 63041, 63042]);
 
 /** Maps Twilio MessageStatus to MessageGate updates. */
 const STATUS = Object.freeze({
@@ -205,7 +207,14 @@ module.exports = {
    */
   refuses(config, payload) {
     if (payload.kind === 'template') return payload.twilio?.[config.accountSid] ? null : 'TEMPLATE_NOT_APPROVED';
-    return payload.kind === 'text' && String(payload.text).length > TWILIO_BODY_MAX ? 'TEXT_TOO_LONG' : null;
+    // "If you pass the Body parameter on a message with one of these media
+    // types, the body is ignored and not delivered" (video, audio, document):
+    // https://www.twilio.com/docs/messaging/api/message-resource
+    if (payload.kind === 'media' && payload.mediaType !== 'image' && payload.caption) return 'ATTACHMENT_UNSUPPORTED';
+    const text = payload.kind === 'media' ? payload.caption : payload.text;
+    return ['text', 'media'].includes(payload.kind) && String(text || '').length > TWILIO_BODY_MAX
+      ? 'TEXT_TOO_LONG'
+      : null;
   },
 
   /** @param {object} payload @returns {boolean} The payload is sent as a Content resource made for its form. */
@@ -228,7 +237,7 @@ module.exports = {
         form.set('ContentSid', payload.contentSid);
         if (payload.contentVariables) form.set('ContentVariables', JSON.stringify(payload.contentVariables));
       } else {
-        form.set('Body', payload.text);
+        if (payload.text) form.set('Body', payload.text);
         if (payload.mediaUrl) form.set('MediaUrl', payload.mediaUrl);
       }
     } else {
@@ -276,6 +285,7 @@ module.exports = {
           code,
           retryAfterMs: null,
           accountProblem: ACCOUNT_CODES.has(twilioCode),
+          templateProblem: TEMPLATE_CODES.has(twilioCode),
           optedOut: OPTED_OUT_CODES.has(twilioCode),
         };
       }

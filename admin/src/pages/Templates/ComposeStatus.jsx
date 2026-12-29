@@ -11,7 +11,7 @@ import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { channelLabels } from '../../utils/channels';
 import { reasonText } from '../../utils/reasons';
-import { whatsappCopies } from '../../utils/templates.mjs';
+import { submitAccounts, whatsappCopies } from '../../utils/templates.mjs';
 import { SubmitAction, metaReviewLabels, twilioCardLabels } from './SubmitAction';
 
 const BASE = `/plugins/${PLUGIN_ID}`;
@@ -37,9 +37,7 @@ const ChannelState = ({ channel, label, template, dirty, accounts, onSubmit, onR
   const copies = template && channel === 'whatsapp' ? whatsappCopies(template, accounts) : [];
   const usable =
     channel === 'whatsapp'
-      ? copies
-          .filter((copy) => copy.open)
-          .map(({ accountId }) => ({ id: accountId, name: accounts.find((a) => a.id === accountId).name }))
+      ? submitAccounts(copies, accounts).filter((a) => a.open)
       : accounts.filter((a) => a.provider === 'twilio' && a.channel !== 'whatsapp');
   const waiting =
     template &&

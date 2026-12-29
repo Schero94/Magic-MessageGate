@@ -131,7 +131,7 @@ There are two ways, and your code is the same for both:
 | Who bills you        | Meta                                                                      | Twilio: Meta's price plus a fee of its own per message, sent or received ([pricing](https://www.twilio.com/en-us/whatsapp/pricing)) |
 | A good choice when   | WhatsApp is your main channel, or you want to keep using the Business App | SMS or RCS already run through Twilio, or you want one provider and one invoice for all three                                       |
 | Text inside 24 hours | up to 4,096 characters                                                    | up to 1,600 characters                                                                                                              |
-| Files                | images 5 MB, videos 16 MB, PDFs 100 MB                                    | up to 16 MB; the name of a PDF comes from its web address                                                                           |
+| Files                | images 5 MB, videos 16 MB, PDFs 100 MB                                    | up to 16 MB; no text next to a PDF or video; the name of a PDF comes from its web address                                           |
 
 You can also connect both, for example as a backup. A WhatsApp number belongs to one provider at a time, so this takes two numbers. Meta reviews the templates in both cases, but each provider keeps its own copy: submit a template once for each, and the editor shows both states. The default account sends; when it can't, for example because its token has expired or its copy isn't approved, the other one takes over. Replies always leave through the number the contact wrote to.
 
@@ -190,9 +190,11 @@ Then, in **Accounts → Connect a channel → WhatsApp with Meta**, pick one of 
 #### WhatsApp through Twilio
 
 1. Register your number in the Twilio Console under **Messaging → Senders → WhatsApp senders** ([guide](https://www.twilio.com/docs/whatsapp/self-sign-up)). To try it first, use the [Twilio sandbox](https://www.twilio.com/docs/whatsapp/sandbox) with the number `+14155238886`; it only reaches phones that joined it within the last three days.
-2. **Accounts → Connect a channel → WhatsApp with Twilio**. If Twilio is already connected for SMS or RCS, MessageGate takes over that login and only needs the number. A Messaging Service works instead of a number.
+2. **Accounts → Connect a channel → WhatsApp with Twilio**. If Twilio is already connected for SMS or RCS, MessageGate takes over that login and only needs the number. A Messaging Service works instead of a number, as long as it has only one WhatsApp sender.
 3. MessageGate tests the connection and enters its webhook URL at Twilio, so that replies arrive. An address that is already set there is never replaced. For a Messaging Service or the sandbox, enter the URL once in the Twilio Console; the account card says where.
 4. Open a template and choose **Submit to Meta** with the Twilio account. Twilio does not report the decision on its own, so MessageGate asks for it every few minutes. Templates for one-time codes are created in the Twilio Console and imported with **Sync templates**.
+
+Connect every WhatsApp number that points to MessageGate. Messages to a number that isn't connected are ignored, with a warning in the log.
 
 Buttons, lists and links inside the 24-hour window work as with Meta. Twilio needs a stored form for them, so MessageGate creates one per kind of message (named `mg_window_…` in the Twilio Console). It contains no message text and is used again.
 
@@ -261,7 +263,7 @@ await messages.send({
 const detail = await messages.get(id); // status, timeline, sent text, replies
 ```
 
-**Attachments.** Add `attachment: { fileId }` (media library) or `attachment: { url: 'https://…', mimeType: 'application/pdf' }`. JPEG, PNG, PDF and MP4 are allowed. WhatsApp, RCS and Telegram send the file; SMS gets a signed link valid for 72 hours (Settings → Inbox and files). A channel that can't carry the file (too large, wrong type) is skipped. Only a reference is stored, never the file.
+**Attachments.** Add `attachment: { fileId }` (media library) or `attachment: { url: 'https://…', mimeType: 'application/pdf' }`. JPEG, PNG, PDF and MP4 are allowed. WhatsApp, RCS and Telegram send the file; SMS gets a signed link valid for 72 hours (Settings → Inbox and files). A channel that can't carry the file (too large, wrong type) is skipped. The text is optional. WhatsApp through Twilio can't show text next to a PDF or a video, so MessageGate uses the next channel or refuses the message; send the file and the text one after the other. Only a reference is stored, never the file.
 
 **Dry run.** `messages.send(input, { dryRun: true })` returns the channel chain, which channels can be used and why not, the account and the rendered payload, without sending or charging anything. Handy in tests and before a campaign.
 
