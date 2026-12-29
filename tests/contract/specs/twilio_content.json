@@ -8,6 +8,31 @@
   "spec": {
     "components": {
       "schemas": {
+        "ContentApprovalRequest": {
+          "description": "Content approval request body",
+          "properties": {
+            "bid_amount": {
+              "description": "Maximum price per 1,000 message deliveries, expressed in the WABA currency's smallest unit (cents for USD). Only valid for MARKETING templates onboarded to Max Pricing.",
+              "format": "int32",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "category": {
+              "description": "A WhatsApp recognized template category.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Name of the template.",
+              "type": "string"
+            },
+            "send_ttl_seconds": {
+              "description": "Time-to-live in seconds for attempting to send a message with this Content",
+              "type": "integer"
+            }
+          },
+          "required": ["name", "category"],
+          "type": "object"
+        },
         "ContentCreateRequest": {
           "description": "Content creation request body",
           "properties": {
@@ -275,6 +300,137 @@
               "format": "uri",
               "nullable": true,
               "type": "string"
+            },
+            "variables": {
+              "description": "Defines the default placeholder values for variables included in the Content resource. e.g. {\"1\": \"Customer_Name\"}.",
+              "nullable": true,
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "content.v1.content.approval_create": {
+          "properties": {
+            "allow_category_change": {
+              "nullable": true,
+              "type": "boolean"
+            },
+            "bid_amount": {
+              "description": "Maximum price per 1,000 message deliveries, expressed in the WABA currency's smallest unit (cents for USD). Only set for MARKETING templates onboarded to Max Pricing.",
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            },
+            "category": {
+              "nullable": true,
+              "type": "string"
+            },
+            "content_type": {
+              "nullable": true,
+              "type": "string"
+            },
+            "name": {
+              "nullable": true,
+              "type": "string"
+            },
+            "rejection_reason": {
+              "nullable": true,
+              "type": "string"
+            },
+            "send_ttl_seconds": {
+              "description": "Time-to-live in seconds for attempting to send a message with this Content",
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            },
+            "status": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "content.v1.content.approval_fetch": {
+          "properties": {
+            "account_sid": {
+              "description": "The SID of the [Account](https://www.twilio.com/docs/usage/api/account) that created Content resource.",
+              "maxLength": 34,
+              "minLength": 34,
+              "nullable": true,
+              "pattern": "^AC[0-9a-fA-F]{32}$",
+              "type": "string"
+            },
+            "sid": {
+              "description": "The unique string that that we created to identify the Content resource.",
+              "maxLength": 34,
+              "minLength": 34,
+              "nullable": true,
+              "pattern": "^HX[0-9a-fA-F]{32}$",
+              "type": "string"
+            },
+            "url": {
+              "description": "The URL of the resource, relative to `https://content.twilio.com`.",
+              "format": "uri",
+              "nullable": true,
+              "type": "string"
+            },
+            "whatsapp": {
+              "description": "Contains the whatsapp approval information for the Content resource, with fields such as approval status, rejection reason, and category, amongst others.",
+              "nullable": true,
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "content.v1.content_and_approvals": {
+          "properties": {
+            "account_sid": {
+              "description": "The SID of the [Account](https://www.twilio.com/docs/usage/api/account) that created Content resource.",
+              "maxLength": 34,
+              "minLength": 34,
+              "nullable": true,
+              "pattern": "^AC[0-9a-fA-F]{32}$",
+              "type": "string"
+            },
+            "approval_requests": {
+              "description": "The submitted information and approval request status of the Content resource.",
+              "nullable": true,
+              "type": "object"
+            },
+            "date_created": {
+              "description": "The date and time in GMT that the resource was created specified in [RFC 2822](https://www.ietf.org/rfc/rfc2822.txt) format.",
+              "format": "date-time",
+              "nullable": true,
+              "type": "string"
+            },
+            "date_updated": {
+              "description": "The date and time in GMT that the resource was last updated specified in [RFC 2822](https://www.ietf.org/rfc/rfc2822.txt) format.",
+              "format": "date-time",
+              "nullable": true,
+              "type": "string"
+            },
+            "friendly_name": {
+              "description": "A string name used to describe the Content resource. Not visible to the end recipient.",
+              "nullable": true,
+              "type": "string"
+            },
+            "language": {
+              "description": "Two-letter (ISO 639-1) language code (e.g., en) identifying the language the Content resource is in.",
+              "nullable": true,
+              "type": "string"
+            },
+            "sid": {
+              "description": "The unique string that that we created to identify the Content resource.",
+              "maxLength": 34,
+              "minLength": 34,
+              "nullable": true,
+              "pattern": "^HX[0-9a-fA-F]{32}$",
+              "type": "string"
+            },
+            "types": {
+              "description": "The [Content types](https://www.twilio.com/docs/content-api/content-types-overview) (e.g. twilio/text) for this Content resource.",
+              "nullable": true,
+              "type": "object"
             },
             "variables": {
               "description": "Defines the default placeholder values for variables included in the Content resource. e.g. {\"1\": \"Customer_Name\"}.",
@@ -828,6 +984,472 @@
           ],
           "summary": "Create Content",
           "tags": ["Contentv1Content"]
+        }
+      },
+      "/v1/Content/{ContentSid}/ApprovalRequests/whatsapp": {
+        "post": {
+          "description": "Create a ContentApprovalRequest for a content item",
+          "operationId": "CreateApprovalCreate",
+          "parameters": [
+            {
+              "description": "",
+              "in": "path",
+              "name": "ContentSid",
+              "required": true,
+              "schema": {
+                "maxLength": 34,
+                "minLength": 34,
+                "pattern": "^HX[0-9a-fA-F]{32}$",
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContentApprovalRequest"
+                }
+              }
+            },
+            "required": true
+          },
+          "responses": {
+            "201": {
+              "content": {
+                "application/json": {
+                  "examples": {
+                    "createApproval": {
+                      "value": {
+                        "allow_category_change": true,
+                        "category": "UTILITY",
+                        "content_type": "twilio/location",
+                        "name": "tree_fiddy",
+                        "rejection_reason": "",
+                        "status": "unsubmitted"
+                      }
+                    }
+                  },
+                  "schema": {
+                    "$ref": "#/components/schemas/content.v1.content.approval_create"
+                  }
+                }
+              },
+              "description": "Created",
+              "headers": {
+                "Access-Control-Allow-Credentials": {
+                  "description": "Indicates whether the browser should include credentials",
+                  "schema": {
+                    "type": "boolean"
+                  }
+                },
+                "Access-Control-Allow-Headers": {
+                  "description": "Specify the headers allowed when accessing the resource",
+                  "example": "Content-Type, Authorization",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Methods": {
+                  "description": "Specify the HTTP methods allowed when accessing the resource",
+                  "example": "POST, OPTIONS",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Origin": {
+                  "description": "Specify the origin(s) allowed to access the resource",
+                  "example": "*",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Expose-Headers": {
+                  "description": "Headers exposed to the client",
+                  "schema": {
+                    "example": "X-Custom-Header1, X-Custom-Header2",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "accountSid_authToken": []
+            }
+          ],
+          "summary": "Create Content Approval Request",
+          "tags": ["Contentv1ApprovalCreate"]
+        }
+      },
+      "/v1/Content/{Sid}": {
+        "delete": {
+          "description": "Deletes a Content resource",
+          "operationId": "DeleteContent",
+          "parameters": [
+            {
+              "description": "The Twilio-provided string that uniquely identifies the Content resource to fetch.",
+              "in": "path",
+              "name": "Sid",
+              "required": true,
+              "schema": {
+                "maxLength": 34,
+                "minLength": 34,
+                "pattern": "^HX[0-9a-fA-F]{32}$",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "204": {
+              "description": "The resource was deleted successfully."
+            }
+          },
+          "security": [
+            {
+              "accountSid_authToken": []
+            }
+          ],
+          "summary": "Delete Content",
+          "tags": ["Contentv1Content"]
+        }
+      },
+      "/v1/Content/{Sid}/ApprovalRequests": {
+        "get": {
+          "description": "Fetch a Content resource's approval status by its unique Content Sid",
+          "operationId": "FetchApprovalFetch",
+          "parameters": [
+            {
+              "description": "The Twilio-provided string that uniquely identifies the Content resource whose approval information to fetch.",
+              "in": "path",
+              "name": "Sid",
+              "required": true,
+              "schema": {
+                "maxLength": 34,
+                "minLength": 34,
+                "pattern": "^HX[0-9a-fA-F]{32}$",
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "examples": {
+                    "getApproval": {
+                      "value": {
+                        "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "sid": "HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "url": "https://content.twilio.com/v1/Content/HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ApprovalRequests",
+                        "whatsapp": {
+                          "allow_category_change": true,
+                          "category": "UTILITY",
+                          "content_type": "twilio/location",
+                          "name": "tree_fiddy",
+                          "rejection_reason": "",
+                          "status": "approved",
+                          "type": "whatsapp"
+                        }
+                      }
+                    }
+                  },
+                  "schema": {
+                    "$ref": "#/components/schemas/content.v1.content.approval_fetch"
+                  }
+                }
+              },
+              "description": "OK",
+              "headers": {
+                "Access-Control-Allow-Credentials": {
+                  "description": "Indicates whether the browser should include credentials",
+                  "schema": {
+                    "type": "boolean"
+                  }
+                },
+                "Access-Control-Allow-Headers": {
+                  "description": "Specify the headers allowed when accessing the resource",
+                  "example": "Content-Type, Authorization",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Methods": {
+                  "description": "Specify the HTTP methods allowed when accessing the resource",
+                  "example": "POST, OPTIONS",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Origin": {
+                  "description": "Specify the origin(s) allowed to access the resource",
+                  "example": "*",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Expose-Headers": {
+                  "description": "Headers exposed to the client",
+                  "schema": {
+                    "example": "X-Custom-Header1, X-Custom-Header2",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "accountSid_authToken": []
+            }
+          ],
+          "summary": "Fetch Approval Status",
+          "tags": ["Contentv1ApprovalFetch"]
+        }
+      },
+      "/v1/ContentAndApprovals": {
+        "get": {
+          "description": "Retrieve a list of Contents with approval statuses belonging to the account used to make the request",
+          "operationId": "ListContentAndApprovals",
+          "parameters": [
+            {
+              "description": "How many resources to return in each list page. The default is 50, and the maximum is 1000.",
+              "in": "query",
+              "name": "PageSize",
+              "schema": {
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            {
+              "description": "The page index. This value is simply for client state.",
+              "in": "query",
+              "name": "Page",
+              "schema": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            {
+              "description": "The page token. This is provided by the API.",
+              "in": "query",
+              "name": "PageToken",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "examples": {
+                    "readEmpty": {
+                      "value": {
+                        "contents": [],
+                        "meta": {
+                          "first_page_url": "https://content.twilio.com/v1/ContentAndApprovals?PageSize=10&Page=0",
+                          "key": "contents",
+                          "next_page_url": null,
+                          "page": 0,
+                          "page_size": 10,
+                          "previous_page_url": null,
+                          "url": "https://content.twilio.com/v1/ContentAndApprovals?PageSize=10&Page=0"
+                        }
+                      }
+                    },
+                    "readResults": {
+                      "value": {
+                        "contents": [
+                          {
+                            "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "approval_requests": {
+                              "allow_category_change": true,
+                              "category": "",
+                              "content_type": "",
+                              "name": "",
+                              "rejection_reason": "",
+                              "status": "unsubmitted"
+                            },
+                            "date_created": "2015-07-30T19:00:00Z",
+                            "date_updated": "2015-07-30T19:00:00Z",
+                            "friendly_name": "Some content",
+                            "language": "en",
+                            "sid": "HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "types": {
+                              "twilio/location": {
+                                "label": "Foo Bar Co",
+                                "latitude": 39.7392,
+                                "longitude": 104.9903
+                              },
+                              "twilio/text": {
+                                "body": "Foo Bar Co is located at 39.7392, 104.9903"
+                              }
+                            },
+                            "variables": {
+                              "name": "foo"
+                            }
+                          },
+                          {
+                            "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "approval_requests": {
+                              "allow_category_change": false,
+                              "category": "TRANSACTIONAL",
+                              "content_type": "twilio/media",
+                              "name": "Media Test",
+                              "rejection_reason": "",
+                              "status": "approved"
+                            },
+                            "date_created": "2023-01-13T23:33:46Z",
+                            "date_updated": "2023-01-13T23:33:46Z",
+                            "friendly_name": "Media Test",
+                            "language": "en",
+                            "sid": "HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "types": {
+                              "twilio/media": {
+                                "body": "{{1}}, Congratulations {{2}}! For additional assistance, please contact us at hello@twilio.com",
+                                "media": ["https://example.com/template"]
+                              }
+                            },
+                            "variables": {
+                              "1": "name",
+                              "2": "typedocument"
+                            }
+                          },
+                          {
+                            "account_sid": "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "approval_requests": {
+                              "allow_category_change": true,
+                              "category": "TRANSACTIONAL",
+                              "content_type": "twilio/media",
+                              "name": "Video Highlights",
+                              "rejection_reason": "INVALID_FORMAT. Facebook is not able to create template with templateName=Video Highlights_hx15c711fcc6d9ea5268d7ab77938a20ff due to the following error: Invalid parameter. More Details: Message template 'components' param is missing expected field(s). component of type HEADER is missing expected field(s) (example)",
+                              "status": "rejected"
+                            },
+                            "date_created": "2023-01-18T02:46:35Z",
+                            "date_updated": "2023-01-18T02:46:35Z",
+                            "friendly_name": "Video Highlights",
+                            "language": "en",
+                            "sid": "HXaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                            "types": {
+                              "twilio/media": {
+                                "body": "Hi there, {{1}}, we have received your request to upload {{2}}, and should be uploaded shortly.",
+                                "media": ["http://example.com/highlights/{{3}}"]
+                              }
+                            },
+                            "variables": {
+                              "1": "name",
+                              "2": "type_video",
+                              "3": "small.mp4"
+                            }
+                          }
+                        ],
+                        "meta": {
+                          "first_page_url": "https://content.twilio.com/v1/ContentAndApprovals?PageSize=20&Page=0",
+                          "key": "contents",
+                          "next_page_url": null,
+                          "page": 0,
+                          "page_size": 20,
+                          "previous_page_url": null,
+                          "url": "https://content.twilio.com/v1/ContentAndApprovals?PageSize=20&Page=0"
+                        }
+                      }
+                    }
+                  },
+                  "schema": {
+                    "properties": {
+                      "contents": {
+                        "items": {
+                          "$ref": "#/components/schemas/content.v1.content_and_approvals"
+                        },
+                        "type": "array"
+                      },
+                      "meta": {
+                        "properties": {
+                          "first_page_url": {
+                            "format": "uri",
+                            "type": "string"
+                          },
+                          "key": {
+                            "type": "string"
+                          },
+                          "next_page_url": {
+                            "format": "uri",
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "page": {
+                            "type": "integer"
+                          },
+                          "page_size": {
+                            "type": "integer"
+                          },
+                          "previous_page_url": {
+                            "format": "uri",
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "url": {
+                            "format": "uri",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "title": "ListContentAndApprovalsResponse",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "OK",
+              "headers": {
+                "Access-Control-Allow-Credentials": {
+                  "description": "Indicates whether the browser should include credentials",
+                  "schema": {
+                    "type": "boolean"
+                  }
+                },
+                "Access-Control-Allow-Headers": {
+                  "description": "Specify the headers allowed when accessing the resource",
+                  "example": "Content-Type, Authorization",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Methods": {
+                  "description": "Specify the HTTP methods allowed when accessing the resource",
+                  "example": "POST, OPTIONS",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Origin": {
+                  "description": "Specify the origin(s) allowed to access the resource",
+                  "example": "*",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Expose-Headers": {
+                  "description": "Headers exposed to the client",
+                  "schema": {
+                    "example": "X-Custom-Header1, X-Custom-Header2",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "accountSid_authToken": []
+            }
+          ],
+          "summary": "List Content Approvals",
+          "tags": ["Contentv1ContentAndApprovals"]
         }
       }
     },

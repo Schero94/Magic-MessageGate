@@ -32,6 +32,8 @@ async function fakeStrapi(pluginConfig = {}, knex = sqliteKnex()) {
     },
     eventHub: { emit: (name, payload) => emitted.push({ name, payload }) },
     plugin: () => null,
+    // As in @strapi/core services/auth: the strategy of the caller decides.
+    auth: { verify: async (auth, options) => auth.strategy.verify?.(auth, options) },
     logs,
     emitted,
   };

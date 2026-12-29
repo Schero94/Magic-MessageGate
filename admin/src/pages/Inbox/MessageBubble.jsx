@@ -158,7 +158,7 @@ const OutboundContent = ({ item }) => {
         <MessageText textColor="buttonNeutral0">
           <FormattedText text={item.text} channel={item.channel} />
         </MessageText>
-      ) : (
+      ) : item.attachment && !item.templateKey ? null : (
         <Box>
           {item.templateKey ? (
             <Typography tag="p" textColor="buttonNeutral0" fontWeight="semiBold">

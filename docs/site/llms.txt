@@ -1,6 +1,6 @@
 # Magic MessageGate
 
-> Strapi 5 plugin (npm: strapi-plugin-magic-messagegate, plugin id: magic-messagegate) that sends and receives messages over WhatsApp (Meta Cloud API), RCS (Twilio), Telegram (Bot API) and SMS (seven.io, Twilio): send -> receive -> process -> automate. It has a durable exactly-once outbox, messages written once and sent in the native form of each channel (buttons, lists, polls; numbered answers by SMS), automatic channel choice (RCS -> WhatsApp -> Telegram -> SMS, SMS always last; e-mail through Magic Mail only when enabled), attachments, delivery and read tracking, inbound messages with buttons and files, per-channel consent with STOP keywords, number checks, a dry run, a sandbox mode for tests, and an admin built from the Strapi Design System.
+> Strapi 5 plugin (npm: strapi-plugin-magic-messagegate, plugin id: magic-messagegate) that sends and receives messages over WhatsApp (Meta Cloud API or Twilio), RCS (Twilio), Telegram (Bot API) and SMS (seven.io, Twilio): send -> receive -> process -> automate. It has a durable exactly-once outbox, messages written once and sent in the native form of each channel (buttons, lists, polls; numbered answers by SMS), automatic channel choice (RCS -> WhatsApp -> Telegram -> SMS, SMS always last; e-mail through Magic Mail only when enabled), attachments, delivery and read tracking, inbound messages with buttons and files, per-channel consent with STOP keywords, number checks, a dry run, a sandbox mode for tests, and an admin built from the Strapi Design System.
 
 Current version: __PACKAGE_VERSION__ (npm).
 
@@ -13,6 +13,7 @@ Key facts for code generation:
 - Leave `channel` on `auto`: the first channel that reaches the contact is used. `fallbackAfterMinutes` moves on when RCS or WhatsApp report no delivery in time (off by default, the contact may get the message twice).
 - Answers look the same on every channel: `kind: 'button'` with `buttonPayload` for a tap, a Telegram vote (`mon,wed`) and a number typed by SMS. Pass your own reference as `metadata` when sending and read it with `messages.get(replyTo)`; the message id changes when the next channel takes over.
 - Always pass an `idempotencyKey` derived from your own business event. Never resend a message with status `uncertain` yourself.
+- WhatsApp runs through Meta or Twilio with the same calls and events. `approvals` on a template lists the state at each provider; `approvalStatus: 'APPROVED'` means at least one account can send it. Do not branch on the provider.
 - Business-initiated WhatsApp messages need an approved template. Free text only works within 24 hours after the contact's last message.
 - Sending needs granted consent for the channel, except an AUTHENTICATION template sent with `transactional: true`.
 - The official APIs cannot tell whether a number is on WhatsApp before sending, whether someone is online, or (on Telegram and SMS) whether a message was read.

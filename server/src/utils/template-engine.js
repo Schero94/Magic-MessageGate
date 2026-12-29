@@ -201,6 +201,30 @@ function truncateTelegramText(html, max) {
 }
 
 /**
+ * Checks the variables of a message and removes control characters.
+ *
+ * @param {{variables: Array<object>}} template
+ * @param {Record<string, unknown>} input
+ * @returns {Record<string, string>}
+ * @throws {{code: 'MISSING_VARIABLE'|'INVALID_VARIABLE', details: object}}
+ */
+function valuesOf(template, input) {
+  const parsed = variablesSchema(template.variables).safeParse(input || {});
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = String(issue?.path?.[0] ?? '');
+    const given = input && Object.prototype.hasOwnProperty.call(input, field) ? input[field] : undefined;
+    const missing =
+      issue?.code !== 'unrecognized_keys' && (given === undefined || given === null || issue?.message === 'required');
+    const error = new Error(missing ? 'MISSING_VARIABLE' : 'INVALID_VARIABLE');
+    error.code = missing ? 'MISSING_VARIABLE' : 'INVALID_VARIABLE';
+    error.details = { field: field.slice(0, 60) };
+    throw error;
+  }
+  return Object.fromEntries(Object.entries(parsed.data).map(([k, v]) => [k, clean(v)]));
+}
+
+/**
  * Validates variables and renders a template for its channel.
  *
  * @param {{channel: string, key: string, language: string, parameterFormat?: string, content: object, variables: Array<object>}} template
@@ -214,19 +238,7 @@ function truncateTelegramText(html, max) {
  */
 function render(template, input, options = {}) {
   const format = template.parameterFormat === 'positional' ? 'positional' : 'named';
-  const parsed = variablesSchema(template.variables).safeParse(input || {});
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    const field = String(issue?.path?.[0] ?? '');
-    const given = input && Object.prototype.hasOwnProperty.call(input, field) ? input[field] : undefined;
-    const missing =
-      issue?.code !== 'unrecognized_keys' && (given === undefined || given === null || issue?.message === 'required');
-    const error = new Error(missing ? 'MISSING_VARIABLE' : 'INVALID_VARIABLE');
-    error.code = missing ? 'MISSING_VARIABLE' : 'INVALID_VARIABLE';
-    error.details = { field: field.slice(0, 60) };
-    throw error;
-  }
-  const values = Object.fromEntries(Object.entries(parsed.data).map(([k, v]) => [k, clean(v)]));
+  const values = valuesOf(template, input);
   const c = template.content || {};
 
   if (template.channel === 'whatsapp' && options.session) return renderSession(c, values, format, options);
@@ -445,6 +457,8 @@ module.exports = {
   templateVariables,
   variablesSchema,
   render,
+  valuesOf,
+  whatsappParam,
   fillRaw,
   smsSegments,
   escapeHtml,

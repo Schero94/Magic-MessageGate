@@ -33,6 +33,8 @@
     "ToCountry",
     "ProfileName",
     "WaId",
+    "ExternalUserId",
+    "Username",
     "Forwarded",
     "FrequentlyForwarded",
     "OriginalRepliedMessageSender",
@@ -43,7 +45,7 @@
   ],
   "machineReadable": false,
   "optOutTypes": ["STOP", "START", "HELP"],
-  "retrieved": "2026-11-20",
+  "retrieved": "2026-12-29",
   "signatureHeader": "X-Twilio-Signature",
   "sources": [
     "https://www.twilio.com/docs/messaging/guides/webhook-request",
@@ -66,5 +68,6 @@
     "ChannelStatusMessage",
     "ChannelPrefix",
     "EventType"
-  ]
+  ],
+  "undocumented": ["ListId", "ListTitle"]
 }

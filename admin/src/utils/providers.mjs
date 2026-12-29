@@ -71,7 +71,8 @@ export const PROVIDER_FIELDS = {
 /**
  * Fields that differ for a provider on a specific channel, keyed
  * `channel:provider`. RCS through Twilio sends only through a Messaging
- * Service (the one that holds the approved RCS sender).
+ * Service (the one that holds the approved RCS sender); a WhatsApp sender is
+ * always a number.
  *
  * @type {Record<string, ProviderField[]>}
  */
@@ -82,9 +83,18 @@ export const CHANNEL_PROVIDER_FIELDS = {
     { name: 'twilioFallback', type: 'boolean' },
     ...TWILIO_ADVANCED,
   ],
+  'whatsapp:twilio': [
+    ...TWILIO_CREDENTIALS,
+    { name: 'from', pattern: /^\+\d{6,16}$/, placeholder: '+4915123456789' },
+    { name: 'messagingServiceSid', pattern: /^MG[0-9a-f]{32}$/, placeholder: 'MG…' },
+    ...TWILIO_ADVANCED,
+  ],
 };
 
-/** Default channel of each provider (Twilio also serves RCS, chosen explicitly). */
+/** Fields that belong to the Twilio login, not to one sender. */
+const TWILIO_LOGIN = new Set([...TWILIO_CREDENTIALS, ...TWILIO_ADVANCED].map((field) => field.name));
+
+/** Default channel of each provider (Twilio also serves RCS and WhatsApp, chosen explicitly). */
 export const PROVIDER_CHANNEL = { meta: 'whatsapp', telegram: 'telegram', seven: 'sms', twilio: 'sms' };
 
 /**
@@ -94,6 +104,7 @@ export const PROVIDER_CHANNEL = { meta: 'whatsapp', telegram: 'telegram', seven:
  */
 export const CONNECT_OPTIONS = [
   { id: 'whatsapp', channel: 'whatsapp', provider: 'meta' },
+  { id: 'whatsapp-twilio', channel: 'whatsapp', provider: 'twilio' },
   { id: 'rcs', channel: 'rcs', provider: 'twilio' },
   { id: 'telegram', channel: 'telegram', provider: 'telegram' },
   { id: 'seven', channel: 'sms', provider: 'seven' },
@@ -112,17 +123,56 @@ export function fieldsFor(provider, channel = PROVIDER_CHANNEL[provider]) {
 }
 
 /**
+ * Accounts whose Twilio login a further channel can use, one per login.
+ *
+ * @param {Array<{id: string, name: string, provider: string, config?: object}>} accounts - Account DTOs.
+ * @returns {Array<{id: string, name: string}>} Accounts.
+ */
+export function twilioLogins(accounts) {
+  const seen = new Set();
+  return accounts.filter((a) => {
+    const sid = a.provider === 'twilio' && a.config?.accountSid;
+    if (!sid || seen.has(sid)) return false;
+    seen.add(sid);
+    return true;
+  });
+}
+
+/**
+ * Form fields when the login of another account is used: only the sender.
+ *
+ * @param {ProviderField[]} fields - Fields.
+ * @returns {ProviderField[]} Fields without the login.
+ */
+export const withoutLogin = (fields) => fields.filter((field) => !TWILIO_LOGIN.has(field.name));
+
+/**
+ * @param {Record<string, string | boolean>} values - Form values of a Twilio account.
+ * @returns {Record<string, string | boolean>} The values that are not part of its login.
+ */
+export const withoutLoginValues = (values) =>
+  Object.fromEntries(Object.entries(values).filter(([name]) => !TWILIO_LOGIN.has(name)));
+
+/**
  * Validates the credential form.
  *
  * @param {string} provider - Provider id.
  * @param {Record<string, string | boolean>} values - Entered values.
  * @param {Record<string, boolean>} [secretsSet] - Secrets already stored (edit mode): empty keeps them.
- * @param {string} [channel] - Channel (RCS changes the Twilio fields).
- * @returns {Record<string, 'required' | 'invalid'>} Errors by field ('from' also when neither sender is set on Twilio SMS).
+ * @param {string} [channel] - Channel (RCS and WhatsApp change the Twilio fields).
+ * @param {{ reuseLogin?: boolean }} [options] - The login comes from another account.
+ * @returns {Record<string, 'required' | 'invalid'>} Errors by field ('from' also when a Twilio account has no sender at all).
  */
-export function validateCredentials(provider, values, secretsSet = {}, channel = PROVIDER_CHANNEL[provider]) {
+export function validateCredentials(
+  provider,
+  values,
+  secretsSet = {},
+  channel = PROVIDER_CHANNEL[provider],
+  { reuseLogin = false } = {}
+) {
   const errors = {};
-  const fields = fieldsFor(provider, channel);
+  const all = fieldsFor(provider, channel);
+  const fields = reuseLogin ? withoutLogin(all) : all;
   for (const field of fields) {
     if (field.type === 'boolean') continue;
     const value = String(values[field.name] ?? '').trim();
@@ -166,11 +216,13 @@ export function advancedOpen(fields, values, secretsSet = {}, errors = {}) {
  * @param {string} provider - Provider id.
  * @param {Record<string, string | boolean>} values - Entered values.
  * @param {string} [channel] - Channel.
+ * @param {{ reuseLogin?: boolean }} [options] - The login comes from another account.
  * @returns {Record<string, string | boolean>} Config.
  */
-export function credentialPayload(provider, values, channel = PROVIDER_CHANNEL[provider]) {
+export function credentialPayload(provider, values, channel = PROVIDER_CHANNEL[provider], { reuseLogin = false } = {}) {
   const config = {};
-  for (const field of fieldsFor(provider, channel)) {
+  const fields = fieldsFor(provider, channel);
+  for (const field of reuseLogin ? withoutLogin(fields) : fields) {
     if (field.type === 'boolean') {
       config[field.name] = values[field.name] === true;
       continue;
@@ -190,13 +242,20 @@ export function credentialPayload(provider, values, channel = PROVIDER_CHANNEL[p
  *
  * @param {(id: string, fallback: string, values?: object) => string} t - Translator.
  * @param {string} provider
+ * @param {string} [channel]
  * @returns {string}
  */
-export function webhookHint(t, provider) {
+export function webhookHint(t, provider, channel) {
   if (provider === 'seven') {
     return t(
       'accounts.webhookUrl.seven',
       'Registered at seven.io automatically on "Test connection" (events "dlr" and "sms_mo", request method JSON).'
+    );
+  }
+  if (provider === 'twilio' && channel === 'whatsapp') {
+    return t(
+      'accounts.webhookUrl.twilioWhatsapp',
+      'Twilio sends replies to this address. "Test connection" enters it for your number when none is set there yet.'
     );
   }
   if (provider === 'twilio') {
@@ -206,6 +265,59 @@ export function webhookHint(t, provider) {
     );
   }
   return t('accounts.webhookUrl.hint', 'Enter it in the provider console for delivery and read receipts.');
+}
+
+/**
+ * What the owner still has to do so that replies to a WhatsApp number at
+ * Twilio arrive here (`account.whatsappSender`, `test.info.sender`).
+ *
+ * @param {(id: string, fallback: string, values?: object) => string} t - Translator.
+ * @param {{webhook: string} | null | undefined} sender - Result of the last test.
+ * @returns {{variant: string, title: string, text: string} | null} Notice, or null when nothing is left to do.
+ */
+export function whatsappSenderNotice(t, sender) {
+  const title = t('accounts.twilio.replies', 'Replies need one more step');
+  switch (sender?.webhook) {
+    case 'other':
+      return {
+        variant: 'warning',
+        title: t('accounts.twilio.replies.other', 'Replies go to another system'),
+        text: t(
+          'accounts.twilio.replies.other.body',
+          'Another webhook is set for this number at Twilio, and MessageGate leaves it alone. Replace it with the webhook URL shown here if replies should arrive in MessageGate.'
+        ),
+      };
+    case 'service':
+      return {
+        variant: 'primary',
+        title,
+        text: t(
+          'accounts.twilio.replies.service',
+          'Enter the webhook URL once in the Twilio Console: Messaging > Services > your service > Integration > Send a webhook.'
+        ),
+      };
+    case 'console':
+      return {
+        variant: 'primary',
+        title,
+        text: t(
+          'accounts.twilio.replies.sandbox',
+          'Enter the webhook URL once in the Twilio Console: Messaging > Try it out > Send a WhatsApp message > Sandbox settings.'
+        ),
+      };
+    case 'none':
+    case 'unknown':
+      return {
+        variant: 'primary',
+        title,
+        text: t(
+          'accounts.twilio.replies.number',
+          'MessageGate could not set the webhook. Enter the URL in the Twilio Console: Messaging > Senders > WhatsApp senders > your number.'
+        ),
+      };
+    default:
+      return null;
+  }
 }
 
 /**

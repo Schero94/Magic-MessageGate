@@ -115,7 +115,7 @@ export const BasicsCard = ({ draft, errors, isNew, variant, readOnly, authFromMe
                 name="category"
                 hint={t(
                   'editor.category.hint',
-                  'Utility: updates the contact expects. Marketing: offers. Authentication templates come from WhatsApp Manager through "Sync templates".'
+                  'Utility: updates the contact expects. Marketing: offers. Authentication templates come from WhatsApp Manager or the Twilio Console through "Sync templates".'
                 )}
               >
                 <Field.Label>{t('editor.category', 'Category')}</Field.Label>

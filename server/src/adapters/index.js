@@ -11,7 +11,7 @@ const ADAPTERS = Object.freeze({ meta, telegram, seven, twilio });
 
 /** Which providers serve which channel. */
 const PROVIDERS_BY_CHANNEL = Object.freeze({
-  whatsapp: ['meta'],
+  whatsapp: ['meta', 'twilio'],
   telegram: ['telegram'],
   sms: ['seven', 'twilio'],
   rcs: ['twilio'],

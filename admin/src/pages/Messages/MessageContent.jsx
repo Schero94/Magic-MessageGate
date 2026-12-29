@@ -30,7 +30,7 @@ export const SentContent = ({ m }) => {
             <Wrap textColor="neutral800" style={{ whiteSpace: 'pre-wrap' }}>
               <FormattedText text={text} channel={m.channel} />
             </Wrap>
-          ) : (
+          ) : attachment && !m.templateKey ? null : (
             <Typography textColor="neutral700">
               {t(
                 'message.content.none',

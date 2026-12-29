@@ -7,7 +7,7 @@ export const CHANNELS = ['rcs', 'whatsapp', 'telegram', 'sms'];
 export const CHAIN_CHANNELS = [...CHANNELS, 'email'];
 
 export const PROVIDERS_BY_CHANNEL = {
-  whatsapp: ['meta'],
+  whatsapp: ['meta', 'twilio'],
   rcs: ['twilio'],
   telegram: ['telegram'],
   sms: ['seven', 'twilio'],

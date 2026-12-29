@@ -2,7 +2,7 @@
 
 This file is for AI coding agents (Codex, Claude Code, Cursor, …) and developers who integrate with `strapi-plugin-magic-messagegate`. It is the exact contract of version 1.x (1.1 added RCS, attachments, number checks, inbound messages, dry runs, the sandbox and the outgoing webhook). Everything here matches the code in `server/src`; when in doubt, the code wins and this file is a bug.
 
-Plugin id: `magic-messagegate`. Channels: `whatsapp` (Meta WhatsApp Cloud API), `rcs` (Twilio), `telegram` (Bot API), `sms` (seven.io or Twilio).
+Plugin id: `magic-messagegate`. Channels: `whatsapp` (Meta WhatsApp Cloud API or Twilio), `rcs` (Twilio), `telegram` (Bot API), `sms` (seven.io or Twilio).
 
 The loop: **send → receive → process → automate.** Send with `messages.send`, receive every reply as a `messagegate.message.received` event, read it (`inbound.get`, `inbound.getMedia`, `conversations.history`), answer with `messages.reply`, and mark it done with `inbound.markProcessed`.
 
@@ -62,13 +62,29 @@ const result = await mg.service('messages').send({
 | `messages`      | `list({ page?, pageSize?, status?, channel?, templateKey?, contactId?, phone?, replied?, from?, to? }, { revealPhone? })` | `{ results: log entry[], pagination }`, newest first                                                                                |
 | `messages`      | `retry(id, { confirmDuplicateRisk? })`                                                                                    | message detail; needs `confirmDuplicateRisk: true` when the contact may already have it (`uncertain`, or `takenOver` in the detail) |
 | `messages`      | `cancel(id)`                                                                                                              | message detail (status `discarded`)                                                                                                 |
+| `messages`      | `markSent(id)`                                                                                                            | message detail; closes an `uncertain` message as sent, after a look into the provider's console                                     |
 | `templates`     | `render(key, language, variables, channel)`                                                                               | `{ templateId, key, language, channel, approvalStatus, preview, payload, sms? }`, nothing is sent                                   |
+| `templates`     | `define({ key, language, name, channels, message, variables?, category?, submit?, overwrite? })`                          | `{ change: 'created' \| 'updated' \| 'unchanged', template, submissions }`; one template for all channels, see "Set up from code"   |
+| `templates`     | `list({ channel?, status?, search? })`, `get(id)`                                                                         | template DTOs, one per channel and language, with `approvals`                                                                       |
+| `templates`     | `create(input)`, `update(id, patch)`, `remove(id)`                                                                        | a template for one channel; `update` makes it independent of its template for all channels                                          |
+| `templates`     | `submit(id, accountId?)`                                                                                                  | `{ template, submissions }`; without `accountId` wherever the provider doesn't have it yet, with it also again after a rejection    |
+| `templates`     | `sync(accountId)`                                                                                                         | `{ updated, unknown, imported }`; reads the templates of a WhatsApp account from Meta or Twilio                                     |
+| `compositions`  | `list()`, `get(id)`, `create(input)`, `update(id, input)`, `remove(id)`                                                   | the templates for all channels; `update` takes the `version` it is based on                                                         |
+| `accounts`      | `define({ channel, provider, name, config, isDefault?, priority?, limits?, isActive?, loginFrom?, test? })`               | `{ change, account, test }`, see "Set up from code"                                                                                 |
+| `accounts`      | `list()`, `get(id)`, `create(input)`, `update(id, patch)`, `remove(id)`                                                   | accounts without their secrets                                                                                                      |
+| `accounts`      | `test(id)`                                                                                                                | `{ ok, code, info }`; calls the provider and registers the webhook                                                                  |
+| `settings`      | `get()`, `update(patch)`                                                                                                  | all settings; `update` changes only what the patch names                                                                            |
+| `analytics`     | `summary({ from?, to? })`                                                                                                 | numbers per channel, template and day, the last 30 days by default                                                                  |
 | `contacts`      | `upsert(phone, { userId?, locale? })`                                                                                     | contact DTO (phone masked)                                                                                                          |
 | `contacts`      | `grantConsent(contactId, channel, source?)`                                                                               | `undefined`                                                                                                                         |
 | `contacts`      | `revokeConsent(contactId, channel, source?)`                                                                              | `undefined`                                                                                                                         |
+| `contacts`      | `get(contactId)`, `list({ page?, pageSize?, phone? })`                                                                    | contact DTO with consents and blocks; phones masked                                                                                 |
+| `contacts`      | `unblock(contactId, channel)`                                                                                             | contact DTO; lifts the block of a channel                                                                                           |
+| `contacts`      | `export(contactId)`, `erase(contactId)`                                                                                   | everything stored about a person, with full number and texts; `erase` deletes it for good                                           |
 | `telegram`      | `createLink(contactId, accountId?)`                                                                                       | `{ url, token, expiresInMinutes: 30 }`, `url` is `https://t.me/<bot>?start=…`                                                       |
 | `lookup`        | `check(phone, { remote?, hlr?, rcs? })`                                                                                   | lookup result (see below)                                                                                                           |
 | `lookup`        | `capabilities(phone)`                                                                                                     | `{ valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt }`, never paid                                               |
+| `lookup`        | `budget()`                                                                                                                | paid checks used this month and the monthly budget                                                                                  |
 | `inbound`       | `get(id, { revealPhone? })`                                                                                               | inbound DTO with decrypted text (see below)                                                                                         |
 | `inbound`       | `list({ page?, pageSize?, channel?, kind?, contactId?, phone?, replyTo?, processed?, from?, to? }, { revealPhone? })`     | `{ results, pagination }`, newest first                                                                                             |
 | `inbound`       | `markProcessed(id)`                                                                                                       | `{ id, processedAt, alreadyProcessed }`                                                                                             |
@@ -78,6 +94,7 @@ const result = await mg.service('messages').send({
 | `inbound`       | `onMediaScan(async (file) => 'clean' \| 'infected')`                                                                      | registers a virus scanner (per process; register it in every process)                                                               |
 | `conversations` | `history(contactId \| { inboundId }, { limit?, since?, until?, includeMedia? })`                                          | `{ contactId, items, hasMore }`: inbound and outbound in time order (see below)                                                     |
 | `conversations` | `list({ limit?, channel?, unread?, open?, phone? }, { revealPhone? })`                                                    | `{ results: [{ contactId, contact, unread, open, last }], hasMore }`: contacts that wrote, latest activity first                    |
+| `conversations` | `markProcessed(contactId, upTo?)`                                                                                         | `{ processed }`; marks the messages of a contact as done, up to `receivedAt` = `upTo` (default: now)                                |
 | `sandbox`       | `simulateInbound(input)`                                                                                                  | inbound DTO; sandbox mode only (`SANDBOX_ONLY` otherwise)                                                                           |
 | `sandbox`       | `drain({ maxRounds? })`                                                                                                   | runs the send and media workers until nothing is due (sandbox mode only)                                                            |
 | `sandbox`       | `numbers`                                                                                                                 | the magic test numbers                                                                                                              |
@@ -91,10 +108,10 @@ const result = await mg.service('messages').send({
 | `contactId`            | string                                                     | alternative to `to`                                                                                                                                                                                                         |
 | `email`                | string                                                     | used only by the opt-in e-mail fallback (Magic Mail)                                                                                                                                                                        |
 | `channel`              | `auto` \| `whatsapp` \| `rcs` \| `telegram` \| `sms`       | default `auto` = routing rules, then the default chain (`rcs → whatsapp → telegram → sms`)                                                                                                                                  |
-| `template`             | string `^[a-z][a-z0-9_]{0,119}$`                           | template key; `template` or `text` is required                                                                                                                                                                              |
+| `template`             | string `^[a-z][a-z0-9_]{0,119}$`                           | template key; `template`, `text` or `attachment` is required                                                                                                                                                                |
 | `language`             | string, e.g. `de`, `pt_BR`                                 | picks the template variant                                                                                                                                                                                                  |
 | `variables`            | object, ≤ 50 keys, values string ≤ 1024 / number / boolean | validated against the template's variable definitions                                                                                                                                                                       |
-| `text`                 | string 1–4096                                              | free text (WhatsApp only inside the 24-hour window)                                                                                                                                                                         |
+| `text`                 | string 1–4096                                              | free text (WhatsApp only inside the 24-hour window); optional with an `attachment`                                                                                                                                          |
 | `buttons`              | 1–3 × `{ payload, title }`                                 | only with `text`: WhatsApp reply buttons, Telegram inline keyboard; `payload` `^[A-Za-z0-9_.:-]{1,64}$`, `title` ≤ 20                                                                                                       |
 | `attachment`           | `{ fileId }` or `{ url, mimeType? }`, optional `filename`  | see "Attachments"                                                                                                                                                                                                           |
 | `idempotencyKey`       | string 1–200                                               | scoped per caller (API token or service)                                                                                                                                                                                    |
@@ -111,7 +128,7 @@ Unknown fields are rejected (`INVALID_REQUEST`). `dryRun` is an option (service)
 
 ### Channel chain and RCS
 
-`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (`rcs → whatsapp → telegram → sms`; a saved chain stays as it is, except that saving the settings refuses a new chain with SMS before another channel). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned 131026), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
+`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (`rcs → whatsapp → telegram → sms`; a saved chain stays as it is, except that saving the settings refuses a new chain with SMS before another channel). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned from Meta 131026 or Twilio 63024), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible, text too long for the account or an empty value Twilio does not accept. `send()` throws such an error only when no other channel works. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
 
 What is known before sending: Telegram reaches only contacts who linked their chat (`NOT_LINKED` otherwise). For WhatsApp and RCS there is no official check in advance, so the attempt itself is the check, and its result is remembered (WhatsApp 30 days or until the contact writes, RCS 72 hours).
 
@@ -143,19 +160,111 @@ Limits: text 1024 characters, 10 answers with titles up to 20 characters, 5 link
 
 **Answers are the same on every channel.** A tap, a vote and a typed number arrive as `kind: 'button'` with `buttonPayload` and `buttonTitle`:
 
-| Contact does                          | `buttonPayload` | `replyMatch`                                                          | `text`                   |
-| ------------------------------------- | --------------- | --------------------------------------------------------------------- | ------------------------ |
-| taps "Yes" on WhatsApp or Telegram    | `yes`           | `quoted`                                                              | as the provider sends it |
-| taps "Yes" on RCS                     | `yes`           | `quoted` when Twilio sends `OriginalRepliedMessageSid`, else `recent` | as the provider sends it |
-| votes for "Mon" and "Wed" on Telegram | `mon,wed`       | `quoted`                                                              | `null`                   |
-| writes `1`, `1.` or `Yes` by SMS      | `yes`           | `recent`                                                              | the typed text           |
-| writes `1 3` by SMS (several allowed) | `mon,wed`       | `recent`                                                              | the typed text           |
+| Contact does                           | `buttonPayload` | `replyMatch`                                                          | `text`                   |
+| -------------------------------------- | --------------- | --------------------------------------------------------------------- | ------------------------ |
+| taps "Yes" on WhatsApp or Telegram     | `yes`           | `quoted`                                                              | as the provider sends it |
+| taps "Yes" on RCS                      | `yes`           | `quoted` when Twilio sends `OriginalRepliedMessageSid`, else `recent` | as the provider sends it |
+| votes for "Mon" and "Wed" on Telegram  | `mon,wed`       | `quoted`                                                              | `null`                   |
+| writes `1`, `1.` or `Yes` by SMS       | `yes`           | `recent`                                                              | the typed text           |
+| types `Yes` on WhatsApp through Twilio | `yes`           | `quoted`, else `recent` when it is the newest message                 | the typed text           |
+| writes `1 3` by SMS (several allowed)  | `mon,wed`       | `recent`                                                              | the typed text           |
 
 A changed Telegram vote arrives as a new inbound message; a withdrawn one is ignored. The meaning of the numbers is stored with the sent message, so editing the template later changes nothing. An SMS that is no answer stays `kind: 'text'`, and opt-out keywords win over answers. Answers by SMS need a sender that can receive (a phone number, not a name).
 
 Admin API (admin session with `templates.read` or `templates.manage`; not for API tokens): `GET /magic-messagegate/compositions[/:id]`, `POST /magic-messagegate/compositions`, `PUT` and `DELETE /magic-messagegate/compositions/:id`. Body: `{ key, language, name, category, message: { title?, text, texts?, footer?, media?, answers?: { kind: 'buttons' | 'list' | 'poll', question?, multiple?, options: [{ title, payload, description? }] }, actions?: [{ type: 'link' | 'phone' | 'copy', title, url | phone | value }] }, variables, channels, isActive, replace?, version? }`. `replace` lists channels whose independent template is overwritten; a `version` that is no longer current answers `409 STATE_CHANGED`.
 
 RCS goes through a Twilio Messaging Service that holds your approved RCS sender (`messagingServiceSid` on the RCS account). MessageGate sends `To=rcs:+…`, so Twilio does not fall back on its own and MessageGate's chain decides; set `twilioFallback: true` on the account to let Twilio fall back to SMS instead (the SMS then goes out before WhatsApp and Telegram are tried). Plain-text RCS templates (`{ text, mediaUrl? }`) are approved on save; a rich card (`title`, up to 11 `buttons` of type `URL`, `PHONE_NUMBER` or `QUICK_REPLY` with `payload`) becomes a Twilio Content template with **Create on Twilio** (`POST /templates/:id/submit` with a Twilio account) and is sent with `ContentSid` and numbered `ContentVariables` in the stored `variableOrder`.
+
+### WhatsApp through Meta or Twilio
+
+A WhatsApp account has `provider: 'meta'` or `'twilio'`. `send()`, events, answers, windows and statuses are the same for both, so app code never has to know the provider. Admins can connect both; pass `accountId` only to force one.
+
+- **Approval.** Meta reviews the templates of both providers, but each provider keeps its own copy. The template DTO lists them: `approvals: [{ provider: 'meta', status, reason }, { provider: 'twilio', owner: 'AC…', contentSid: 'HX…', status, reason }]`. `approvalStatus` is the best of them, so `APPROVED` means that at least one account can send. `POST /templates/:id/submit` with `{ accountId }` submits to the provider of that account.
+- **Which account sends.** The default one, then by priority, among the accounts whose provider approved the template. If it fails because of the account (expired token, number not registered, daily limit) or because its copy of the template was paused or deleted, the next one sends the same message. With an explicit `accountId` nothing else is tried; if its copy is not approved, the call fails with `TEMPLATE_NOT_APPROVED`. Inside the 24-hour window, free text and answers go through the number the contact wrote to. So do templates to a contact known only by a WhatsApp user ID, because that ID is only valid for the business it was written to.
+- **Status changes.** Meta reports them by webhook. Twilio has no webhook for them, so MessageGate asks: every 5 minutes while a template waits, every 6 hours once it is approved, every hour while it is paused. `messagegate.template.status-changed` carries `provider: 'twilio'` for these.
+- **Variables.** Twilio refuses empty values. If an optional variable is empty, the message goes through Meta when Meta approved the template too; otherwise WhatsApp is skipped, and without another channel the call fails with `MISSING_VARIABLE`.
+- **Files.** Up to 16 MB through Twilio, and the name of a document comes from its URL. [Twilio drops the text](https://www.twilio.com/docs/messaging/api/message-resource) next to a PDF or a video, so MessageGate never sends the two together there: Meta or the next channel takes the message, otherwise the call fails with `ATTACHMENT_UNSUPPORTED` (`details.reason: 'caption'`). Send the file without `text` and the text on its own. Pictures keep their text. In a template with a file header, the file must be on the same domain as the sample Meta approved, because only the path is variable.
+- **Free text.** Up to 1,600 characters through Twilio, 4,096 through Meta. For a longer text the next channel is used, otherwise the call fails with `INVALID_REQUEST` (`details.reason: 'too_long'`).
+- **Buttons, lists and links in the window.** Twilio needs a Content resource for them. MessageGate creates one per form (`mg_window_…`), without message text, and uses it for every message of that form.
+- **Several numbers.** Connect every WhatsApp number whose messages point to MessageGate; the number that was written to decides, not the webhook URL. A deactivated account still receives. Messages to a number that is not connected are ignored with a warning in the log. With a Messaging Service that holds several WhatsApp senders, Twilio picks the sender, so enter the number instead.
+- **Contacts.** Twilio passes on usernames and business-scoped user IDs like Meta, and `STOP` revokes consent for WhatsApp. A marketing stop (`MARKETING_STOPPED`) ends when Meta reports that the contact allows them again, or when you revoke the WhatsApp consent and grant it again. Twilio does not report that somebody allows marketing messages again.
+
+### Set up from code
+
+`accounts.define`, `settings.update` and `templates.define` describe the setup in code. Call them in `bootstrap` of the app (`src/index.js`); the tables exist by then. They can run at every start and in several processes at once: one process does the work, the others wait and find it done. If nothing differs, nothing is written and no provider is called, and templates keep their approval.
+
+```js
+module.exports = {
+  async bootstrap({ strapi }) {
+    const mg = strapi.plugin('magic-messagegate');
+
+    // Credentials come from the environment, never from the repository.
+    if (process.env.TWILIO_AUTH_TOKEN) {
+      const sms = await mg.service('accounts').define({
+        channel: 'sms',
+        provider: 'twilio',
+        name: 'Shop SMS',
+        config: {
+          accountSid: process.env.TWILIO_ACCOUNT_SID,
+          authToken: process.env.TWILIO_AUTH_TOKEN,
+          from: process.env.TWILIO_SMS_NUMBER,
+        },
+      });
+      await mg.service('accounts').define({
+        channel: 'whatsapp',
+        provider: 'twilio',
+        name: 'Shop WhatsApp',
+        loginFrom: sms.account.id, // same Twilio login
+        config: { from: process.env.TWILIO_WHATSAPP_NUMBER },
+      });
+    }
+
+    await mg.service('settings').update({
+      routing: { defaultChain: ['whatsapp', 'sms'] },
+    });
+
+    const { change, submissions } = await mg.service('templates').define({
+      key: 'appointment_reminder',
+      language: 'en',
+      name: 'Appointment reminder',
+      channels: ['whatsapp', 'sms'],
+      message: {
+        text: 'Hello {{first_name}}, your appointment is tomorrow at {{time}}. Does it still suit you?',
+        answers: {
+          kind: 'buttons',
+          options: [
+            { title: 'Yes', payload: 'yes' },
+            { title: 'No', payload: 'no' },
+          ],
+        },
+      },
+      variables: [
+        { name: 'first_name', example: 'Anna' },
+        { name: 'time', example: '14:30' },
+      ],
+      submit: true, // hand it in for approval
+    });
+    for (const { ok, channel, code, reason } of submissions)
+      if (!ok) strapi.log.warn(`Template not submitted on ${channel}: ${reason || code}`);
+  },
+};
+```
+
+- **What identifies a thing.** A template: `key` and `language`. An account: `channel`, `provider` and `name`, so another name connects another account. Nothing is ever deleted because the code no longer names it.
+- **Code wins for what it names.** A field in the call replaces what an admin changed at the next start; a field you leave out stays as it is, and a channel an admin switched off stays off. `overwrite: false` on a template creates it once and then leaves it to the admins.
+- **Account `config`.** `undefined` keeps the stored value, so a missing environment variable never deletes a secret. `null` removes an optional value. For Twilio, `from` and `messagingServiceSid` are alternatives: naming one replaces the other. `limits` is replaced as a whole. Give only one account per channel `isDefault: true`.
+- **`message`** has the fields described under "Messages for all channels". For something only one channel offers, use `templates.create` with that channel.
+- **`submit`** is `true` or a list of account ids. It hands the template in at each provider that doesn't have it yet, and creates RCS cards at Twilio. A refusal is in `submissions` (`{ channel, accountId, ok, code, reason }`) and in the log, and doesn't throw. A rejected or paused template isn't handed in again by itself; change its text or call `templates.submit(id, accountId)`. A provider that approved the template or still reviews it is left alone (`submissions` is empty).
+- **`test`** (default `true`) tests an account that is new or failing, has other credentials, or whose provider doesn't have the current webhook address yet, and registers the webhook. The result is in `test: { ok, code, info }`, or `null` when there was nothing to test. A failed test or webhook is logged, doesn't throw, and is tried again at the next start.
+- **Invalid input throws** `CONFIG_INVALID`, `INVALID_REQUEST` or `WEBHOOK_URL_INVALID` with `details.field`. In `bootstrap` that stops Strapi, so call `accounts.define` only when its environment variables are set.
+- **`settings.update`** merges groups such as `routing` or `lookup` one level deep and replaces lists.
+
+| `provider` | `channel`                | `config`                                                                                                                              |
+| ---------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `meta`     | `whatsapp`               | `accessToken`, `phoneNumberId`, `wabaId`, `appSecret`; optional `appId`, `graphVersion`                                               |
+| `telegram` | `telegram`               | `botToken`                                                                                                                            |
+| `seven`    | `sms`                    | `apiKey`, `signingKey`; optional `senderId`                                                                                           |
+| `twilio`   | `sms`, `rcs`, `whatsapp` | `accountSid`, `authToken` (or `loginFrom` next to `config`) and `from` or `messagingServiceSid`; optional `apiKeySid`, `apiKeySecret` |
 
 ### Attachments
 
@@ -164,14 +273,14 @@ RCS goes through a Twilio Messaging Service that holds your approved RCS sender 
 | media library | `{ fileId, filename? }`         | file exists, MIME allow-list, first bytes match the type (local files), public URL = `publicUrl` + file URL                                            |
 | URL           | `{ url, mimeType?, filename? }` | `https:` only, no credentials, port 443, no local, private, loopback, link-local or CGNAT host; type from `mimeType` or the extension; they must match |
 
-Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. How each channel carries the file:
+Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. An attachment can go out without `text`; SMS then contains only the link. How each channel carries the file:
 
-| Channel  | Carries                                                                                                                                         | Limit                               |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| WhatsApp | free text → image, video or document message with caption (≤ 1024); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB |
-| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB (5 MB with `twilioFallback`)  |
-| Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link               | photo 5 MB, PDF 20 MB               |
-| SMS      | a signed, expiring download link appended to the text                                                                                           | –                                   |
+| Channel  | Carries                                                                                                                                                                          | Limit                                                      |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| WhatsApp | free text → image, video or document message with caption (≤ 1024; through Twilio only with images); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB (16 MB through Twilio) |
+| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                                                     | 16 MB (5 MB with `twilioFallback`)                         |
+| Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link                                                | photo 5 MB, PDF 20 MB                                      |
+| SMS      | a signed, expiring download link appended to the text                                                                                                                            | –                                                          |
 
 A channel that cannot carry the file is skipped (`ATTACHMENT_TOO_LARGE`, `ATTACHMENT_TYPE_NOT_ALLOWED`, `ATTACHMENT_UNSUPPORTED`). Only a reference (file id or URL, name, type) is stored, encrypted; never the file. Signed links look like `https://<publicUrl>/api/magic-messagegate/files/<id>.<expiry>.<HMAC>`, are valid `attachments.linkTtlHours` (72) and are rate limited per IP; every invalid, expired or tampered link answers the same `404`. Media-library files on a remote upload provider (S3, …) and URL attachments are answered with a redirect to their public URL; local files are streamed as downloads (`Content-Disposition: attachment`, `nosniff`, sandbox CSP).
 
@@ -227,6 +336,10 @@ Base path `/api/magic-messagegate`. Authenticate with a Strapi API token (`Autho
 | POST   | `/lookup`                   | `{ phone, remote?, hlr?, rcs? }`                                                                                       | `200 { data: lookup result }`                                                                                                     |
 | POST   | `/capabilities`             | `{ phone }`                                                                                                            | `200 { data: { valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt } }`                                           |
 | POST   | `/templates/render`         | `{ template, channel, language?, variables? }`                                                                         | `200 { data: { templateId, key, language, channel, approvalStatus, preview, payload, sms? } }`                                    |
+| GET    | `/templates`                | `channel, status, search`                                                                                              | `200 { data: template[] }`                                                                                                        |
+| GET    | `/templates/:id`            | –                                                                                                                      | `200 { data: template }`                                                                                                          |
+| PUT    | `/templates/:key/:language` | `templates.define` input without `key` and `language`                                                                  | `201` (created) or `200` with `{ data: { change, template, submissions } }`                                                       |
+| POST   | `/templates/:id/submit`     | `{ accountId? }`                                                                                                       | `200 { data: { template, submissions } }`                                                                                         |
 | GET    | `/inbound`                  | `page, pageSize, channel, kind, contactId, replyTo, processed, from, to`                                               | `200 { data: { results: inbound DTO[], pagination } }`                                                                            |
 | GET    | `/inbound/:id`              | –                                                                                                                      | `200 { data: inbound DTO }`                                                                                                       |
 | POST   | `/inbound/:id/processed`    | –                                                                                                                      | `200 { data: { id, processedAt, alreadyProcessed } }`                                                                             |
@@ -239,7 +352,9 @@ Base path `/api/magic-messagegate`. Authenticate with a Strapi API token (`Autho
 
 The inbound routes (`/inbound…`, `/conversations…`, `/sandbox/inbound`) return message text and files, so they belong to a separate controller (`inbound-api`): a custom API token only gets them when those permissions are ticked, and send-only tokens cannot read replies. The message log (`GET /messages`, `GET /messages/:id/replies`) returns numbers and texts and is a third controller (`log-api`) for the same reason.
 
-Rate limits (shared across all processes, per token): `rateLimits.sendPerMinute` (600) for `/messages`, `/templates/render` and replies, `rateLimits.lookupPerMinute` (30) for `/lookup` and `/capabilities`, `rateLimits.inboundPerMinute` (300) for the inbound routes and the message log, `rateLimits.downloadPerMinute` (60, per IP) for `/files`. Over the limit: `429` with `Retry-After: 60` and code `RATE_LIMITED`.
+The routes that list, describe and submit templates belong to the controller `template-api`, so a custom token needs those permissions too. `submit` in the body of `PUT` also needs the permission for `submit`, otherwise the answer is `403`. A token with full access has them all. Accounts and settings have no Content API routes, because they hold credentials; set them in the admin or from server code.
+
+Rate limits (shared across all processes, per token): `rateLimits.sendPerMinute` (600) for `/messages`, `/templates/render` and replies, `rateLimits.templatesPerMinute` (60) for the other `/templates` routes, `rateLimits.lookupPerMinute` (30) for `/lookup` and `/capabilities`, `rateLimits.inboundPerMinute` (300) for the inbound routes and the message log, `rateLimits.downloadPerMinute` (60, per IP) for `/files`. Over the limit: `429` with `Retry-After: 60` and code `RATE_LIMITED`.
 
 ```bash
 curl -X POST https://cms.example.com/api/magic-messagegate/messages \
@@ -434,7 +549,7 @@ module.exports = {
 | `held`             | `+4915550000009` | WhatsApp: `held` (`META_HELD_FOR_QUALITY_ASSESSMENT`), no webhook follows                  |
 | `noReceipt`        | `+4915550000010` | accepted on every channel, no delivery report (for the time limit before the next channel) |
 
-Telegram sends end as `sent`. Templates submitted to Meta or Twilio are approved at once. `sandbox.simulateInbound({ to | contactId, channel?, text?, buttonPayload?, buttonTitle?, replyTo?, location?, media?: { mime, size?, filename?, caption?, duration?, expired?, mismatch? }, providerMessageId? })` stores an inbound message (the same `providerMessageId` twice returns `{ duplicate: true }`; `{ channel: 'sms', text: '2' }` counts as the second answer of the last question) and generates a synthetic file of the given type and size for the media path. `strapi-plugin-magic-messagegate/testing` exports `SANDBOX_NUMBERS`, `sandboxConfig(extra)`, `drain(strapi)` and `signDelivery(secret, timestamp, body)`. A warning is logged at startup in sandbox mode.
+Telegram sends end as `sent`. Templates submitted to Meta or Twilio are approved at once. A WhatsApp account at Twilio reports Twilio's codes (`TWILIO_63024` instead of `META_131026`, `TWILIO_63049` instead of a held message). `sandbox.simulateInbound({ to | contactId, channel?, text?, buttonPayload?, buttonTitle?, replyTo?, location?, media?: { mime, size?, filename?, caption?, duration?, expired?, mismatch? }, providerMessageId? })` stores an inbound message (the same `providerMessageId` twice returns `{ duplicate: true }`; `{ channel: 'sms', text: '2' }` counts as the second answer of the last question) and generates a synthetic file of the given type and size for the media path. `strapi-plugin-magic-messagegate/testing` exports `SANDBOX_NUMBERS`, `sandboxConfig(extra)`, `drain(strapi)` and `signDelivery(secret, timestamp, body)`. A warning is logged at startup in sandbox mode.
 
 ## Outgoing webhook
 
@@ -477,7 +592,7 @@ No phone numbers, names or message text in any payload. Every event is emitted b
 | `messagegate.media.failed`            | `{ inboundId, code, at }`                                                                               |
 | `messagegate.contact.opted-out`       | `{ channel, at }`: opt-out keyword, `/stop`, Twilio `OptOutType=STOP`, Twilio 21610, seven.io 407004    |
 | `messagegate.contact.unreachable`     | `{ channel: 'whatsapp', at }`                                                                           |
-| `messagegate.template.status-changed` | template id, key, language, new status                                                                  |
+| `messagegate.template.status-changed` | `{ name, language, status, at }`, plus `provider: 'twilio'` for a copy at Twilio                        |
 
 ```js
 strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
@@ -487,48 +602,48 @@ strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
 
 ## Error codes
 
-| Code                          | HTTP | When                                                                                                    |
-| ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------- |
-| `INVALID_REQUEST`             | 400  | body does not match the schema                                                                          |
-| `INVALID_PHONE`               | 400  | not a valid mobile number                                                                               |
-| `MISSING_VARIABLE`            | 400  | a required template variable is missing (`details.field`)                                               |
-| `INVALID_VARIABLE`            | 400  | a variable is too long or unknown, or the rendered Telegram text is too long                            |
-| `CONFIG_INVALID`              | 400  | account, template or settings configuration is invalid (`details.field`)                                |
-| `ATTACHMENT_TYPE_NOT_ALLOWED` | 400  | the file type is not on the allow-list                                                                  |
-| `ATTACHMENT_TYPE_MISMATCH`    | 400  | the bytes, name or declared type do not match                                                           |
-| `ATTACHMENT_URL_INVALID`      | 400  | not a public `https` URL (`details.reason`), or no `publicUrl` for a local file                         |
-| `ATTACHMENT_TOO_LARGE`        | 400  | larger than every channel in the chain allows                                                           |
-| `WEBHOOK_URL_INVALID`         | 400  | the outgoing webhook URL is not public `https`                                                          |
-| `INVALID_SIGNATURE`           | 401  | webhook signature check failed                                                                          |
-| `FORBIDDEN`                   | 403  | Content API without an API token, or a paid lookup without `contacts.manage`                            |
-| `SANDBOX_ONLY`                | 403  | sandbox route or service outside `providers.mode: 'sandbox'`                                            |
-| `NOT_FOUND`                   | 404  | unknown message, inbound message, contact, template or account                                          |
-| `UNKNOWN_TEMPLATE`            | 404  | no active template with this key for the channel                                                        |
-| `ATTACHMENT_NOT_FOUND`        | 404  | the media library file does not exist                                                                   |
-| `TEMPLATE_NOT_APPROVED`       | 409  | WhatsApp template not approved by Meta yet, or RCS card not created on Twilio                           |
-| `NO_CONSENT`                  | 409  | no granted consent for the channel                                                                      |
-| `SUPPRESSED`                  | 409  | contact suppressed (opted out, blocked the bot, 131026 in the last 30 days, 130403)                     |
-| `WINDOW_CLOSED`               | 409  | free text outside the 24-hour WhatsApp window (use a template)                                          |
-| `NO_ACCOUNT`                  | 409  | no active account for the channel                                                                       |
-| `NO_ROUTE`                    | 409  | no channel in the chain can reach the contact                                                           |
-| `NOT_LINKED`                  | 409  | contact has not linked Telegram                                                                         |
-| `RCS_NOT_CAPABLE`             | 409  | the number cannot receive RCS (learned from Twilio 63036)                                               |
-| `PHONE_REQUIRED`              | 409  | WhatsApp authentication template to a contact known only by its WhatsApp user ID                        |
-| `MARKETING_STOPPED`           | 409  | WhatsApp marketing template to a contact who stopped marketing messages (131050)                        |
-| `NUMBER_INACTIVE`             | 409  | HLR says the number is not assigned (`lookup.blockInactiveNumbers`)                                     |
-| `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment                                                        |
-| `MEDIA_NOT_READY`             | 409  | inbound file pending, quarantined or failed (`details.status`, `details.code`)                          |
-| `MEDIA_NOT_STORED`            | 409  | inbound files are not stored (`inboundMedia.storage: 'none'`)                                           |
-| `DEADLINE_PASSED`             | 409  | `notAfter` has passed                                                                                   |
-| `STATE_CHANGED`               | 409  | the message changed meanwhile (retry/discard race)                                                      |
-| `CONFIRMATION_REQUIRED`       | 409  | retrying without `confirmDuplicateRisk` a message that is `uncertain` or that another channel took over |
-| `PAYLOAD_PURGED`              | 409  | the message content was already removed by retention                                                    |
-| `LOOKUP_DISABLED`             | 409  | paid lookup (Twilio or HLR) not configured                                                              |
-| `EMBEDDED_SIGNUP_DISABLED`    | 409  | Meta Embedded Signup not configured on the server                                                       |
-| `AUTH_TEMPLATE_FROM_META`     | 409  | WhatsApp authentication templates come from WhatsApp Manager ("Sync templates")                         |
-| `RATE_LIMITED`                | 429  | too many requests                                                                                       |
-| `LOOKUP_BUDGET_EXCEEDED`      | 429  | monthly lookup budget used up                                                                           |
-| `PROVIDER_ERROR`              | 502  | the provider rejected an admin action (template submit, sample upload, account test)                    |
+| Code                          | HTTP | When                                                                                                               |
+| ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------ |
+| `INVALID_REQUEST`             | 400  | body does not match the schema                                                                                     |
+| `INVALID_PHONE`               | 400  | not a valid mobile number                                                                                          |
+| `MISSING_VARIABLE`            | 400  | a required template variable is missing (`details.field`)                                                          |
+| `INVALID_VARIABLE`            | 400  | a variable is too long or unknown, or the rendered Telegram text is too long                                       |
+| `CONFIG_INVALID`              | 400  | account, template or settings configuration is invalid (`details.field`)                                           |
+| `ATTACHMENT_TYPE_NOT_ALLOWED` | 400  | the file type is not on the allow-list                                                                             |
+| `ATTACHMENT_TYPE_MISMATCH`    | 400  | the bytes, name or declared type do not match                                                                      |
+| `ATTACHMENT_URL_INVALID`      | 400  | not a public `https` URL (`details.reason`), or no `publicUrl` for a local file                                    |
+| `ATTACHMENT_TOO_LARGE`        | 400  | larger than every channel in the chain allows                                                                      |
+| `WEBHOOK_URL_INVALID`         | 400  | the outgoing webhook URL is not public `https`                                                                     |
+| `INVALID_SIGNATURE`           | 401  | webhook signature check failed                                                                                     |
+| `FORBIDDEN`                   | 403  | Content API without an API token, or a paid lookup without `contacts.manage`                                       |
+| `SANDBOX_ONLY`                | 403  | sandbox route or service outside `providers.mode: 'sandbox'`                                                       |
+| `NOT_FOUND`                   | 404  | unknown message, inbound message, contact, template or account                                                     |
+| `UNKNOWN_TEMPLATE`            | 404  | no active template with this key for the channel                                                                   |
+| `ATTACHMENT_NOT_FOUND`        | 404  | the media library file does not exist                                                                              |
+| `TEMPLATE_NOT_APPROVED`       | 409  | WhatsApp template not approved by Meta yet (or not for this account), or RCS card not created on Twilio            |
+| `NO_CONSENT`                  | 409  | no granted consent for the channel                                                                                 |
+| `SUPPRESSED`                  | 409  | contact suppressed (opted out, blocked the bot, not on WhatsApp in the last 30 days, 130403)                       |
+| `WINDOW_CLOSED`               | 409  | free text outside the 24-hour WhatsApp window (use a template)                                                     |
+| `NO_ACCOUNT`                  | 409  | no active account for the channel                                                                                  |
+| `NO_ROUTE`                    | 409  | no channel in the chain can reach the contact                                                                      |
+| `NOT_LINKED`                  | 409  | contact has not linked Telegram                                                                                    |
+| `RCS_NOT_CAPABLE`             | 409  | the number cannot receive RCS (learned from Twilio 63036)                                                          |
+| `PHONE_REQUIRED`              | 409  | WhatsApp authentication template to a contact known only by its WhatsApp user ID                                   |
+| `MARKETING_STOPPED`           | 409  | WhatsApp marketing template to a contact who stopped marketing messages (Meta 131050, Twilio 63033 or 63050)       |
+| `NUMBER_INACTIVE`             | 409  | HLR says the number is not assigned (`lookup.blockInactiveNumbers`)                                                |
+| `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment, or not together with the text (`details.reason: 'caption'`)      |
+| `MEDIA_NOT_READY`             | 409  | inbound file pending, quarantined or failed (`details.status`, `details.code`)                                     |
+| `MEDIA_NOT_STORED`            | 409  | inbound files are not stored (`inboundMedia.storage: 'none'`)                                                      |
+| `DEADLINE_PASSED`             | 409  | `notAfter` has passed                                                                                              |
+| `STATE_CHANGED`               | 409  | the message changed meanwhile (retry/discard race)                                                                 |
+| `CONFIRMATION_REQUIRED`       | 409  | retrying without `confirmDuplicateRisk` a message that is `uncertain` or that another channel took over            |
+| `PAYLOAD_PURGED`              | 409  | the message content was already removed by retention                                                               |
+| `LOOKUP_DISABLED`             | 409  | paid lookup (Twilio or HLR) not configured                                                                         |
+| `EMBEDDED_SIGNUP_DISABLED`    | 409  | Meta Embedded Signup not configured on the server                                                                  |
+| `AUTH_TEMPLATE_FROM_META`     | 409  | WhatsApp authentication templates come from WhatsApp Manager or the Twilio Console ("Sync templates")              |
+| `RATE_LIMITED`                | 429  | too many requests                                                                                                  |
+| `LOOKUP_BUDGET_EXCEEDED`      | 429  | monthly lookup budget used up                                                                                      |
+| `PROVIDER_ERROR`              | 502  | the provider rejected an admin action (template submit, sample upload, account test); `details.reason` is its code |
 
 Provider error codes in `errorCode` and timelines are prefixed: `META_131026`, `TG_403`, `SEVEN_…`, `TWILIO_63036`, plus `TIMEOUT`, `LEASE_EXPIRED_DURING_SEND`, `DEADLINE_PASSED`, `SANDBOX_REJECTED`. Inbound media codes are listed under "Inbound media".
 

@@ -38,6 +38,7 @@ const { seal, tryOpen, logRef, hashValue } = require('../utils/crypto');
 const { MessageGateError } = require('../utils/errors');
 const { newId, parseJson } = require('./context');
 const { sealContent } = require('./message-content');
+const { twilioKey } = require('./approvals');
 
 const PAYLOAD = 'message-payload';
 const ANSWERS = 'message-answers';
@@ -56,7 +57,7 @@ const TELEGRAM_PER_CHAT_PER_SECOND = 1;
 
 /**
  * @param {import('./context').CoreContext} ctx
- * @param {{accounts: object, contacts: object}} deps
+ * @param {{accounts: object, contacts: object, windowContents: object}} deps
  */
 function createOutbox(ctx, deps) {
   /**
@@ -65,6 +66,7 @@ function createOutbox(ctx, deps) {
    * null when there was nothing to try.
    */
   let onFailure = async () => null;
+  let onTemplateRefused = async () => {};
   let stopped = false;
 
   const token = () => crypto.randomBytes(16).toString('hex');
@@ -240,6 +242,38 @@ function createOutbox(ctx, deps) {
     return deps.accounts.forChannel(row.channel);
   }
 
+  /**
+   * @param {object} row
+   * @param {object} account
+   * @param {object} payload
+   * @returns {string|null} Why this account cannot send the message.
+   */
+  const refusal = (row, account, payload) =>
+    row.channel === 'whatsapp'
+      ? (ctx.adapter(account.provider).refuses?.(deps.accounts.configOf(account), payload) ?? null)
+      : null;
+
+  /**
+   * Sends buttons, a link or a list through Twilio, which needs a Content
+   * resource for them. One that was deleted at Twilio is made again once.
+   *
+   * @param {object} config
+   * @param {object} payload
+   * @param {(payload: object) => Promise<object>} send
+   * @returns {Promise<object>} Send result.
+   */
+  async function sendWindowContent(config, payload, send) {
+    let result = null;
+    for (let i = 0; i < 2; i += 1) {
+      const prepared = await deps.windowContents.prepare(config, payload);
+      if (prepared.failed) return prepared.failed;
+      result = await send(prepared.payload);
+      if (result.code !== 'TWILIO_21655') break;
+      await deps.windowContents.forget(config, prepared.shape, prepared.payload.contentSid);
+    }
+    return result;
+  }
+
   /** @param {object} row @returns {boolean} The chain has another channel. */
   const hasNext = (row) => parseJson(row.chain, []).length > 0 && !row.advanced_at;
 
@@ -300,7 +334,13 @@ function createOutbox(ctx, deps) {
     const id = String(providerMessageId).slice(0, 128);
     const rows = await ctx.knex(T.earlyStatuses).where('provider_message_id', id).orderBy('id');
     for (const row of rows) {
-      const update = { providerMessageId: id, status: row.status, code: row.code, at: Number(row.at) };
+      const update = {
+        providerMessageId: id,
+        status: row.status,
+        code: row.code,
+        at: Number(row.at),
+        owner: row.owner || null,
+      };
       await api.applyProviderStatus(update);
       await ctx.knex(T.earlyStatuses).where('id', row.id).del();
     }
@@ -330,7 +370,23 @@ function createOutbox(ctx, deps) {
     if (!ok) return;
     await event(row.id, 'failed', code, now);
     emit(row, 'failed', code);
-    await next({ ...row, status: 'failed', error_code: code }, code);
+    await next({ ...row, ...extra, status: 'failed', error_code: code }, code);
+  }
+
+  /**
+   * Whether a message may be changed or quoted by a request that a provider
+   * account signed. A webhook address only proves who called, not that the
+   * message it names is theirs.
+   *
+   * @param {object} row - Message row.
+   * @param {string|null|undefined} owner - `twilio:AC…` of the signature; empty: not checked.
+   * @returns {Promise<boolean>} Also true when the account of the message was deleted.
+   */
+  async function belongsTo(row, owner) {
+    if (!owner || !row.account_id) return true;
+    const account = await deps.accounts.getRowById(row.account_id);
+    if (!account) return true;
+    return account.provider === 'twilio' && twilioKey(deps.accounts.configOf(account).accountSid) === owner;
   }
 
   /**
@@ -356,14 +412,22 @@ function createOutbox(ctx, deps) {
       }
       return 'expired';
     }
-    const accounts = await accountsFor(row);
-    if (!accounts.length) {
+    const connected = await accountsFor(row);
+    if (!connected.length) {
       await fail(row, 'NO_ACCOUNT');
       return 'failed';
     }
     const sealed = tryOpen(row.payload_sealed, PAYLOAD, ctx.encryptionKey);
     if (!sealed) {
       await fail(row, row.payload_sealed ? 'PAYLOAD_UNREADABLE' : 'PAYLOAD_PURGED');
+      return 'failed';
+    }
+    // WhatsApp runs through Meta and Twilio, and a template is approved at
+    // each of them separately: only accounts that can carry this one count.
+    const refusals = connected.map((account) => refusal(row, account, sealed.payload));
+    const accounts = connected.filter((_, i) => !refusals[i]);
+    if (!accounts.length) {
+      await fail(row, refusals[0]);
       return 'failed';
     }
 
@@ -409,11 +473,11 @@ function createOutbox(ctx, deps) {
         account.provider === 'twilio' && ctx.publicUrl
           ? `${ctx.apiBase}/webhooks/twilio/${account.webhook_path}`
           : undefined;
-      try {
-        result = await adapter.send({
+      const send = (payload) =>
+        adapter.send({
           config,
           to: sealed.to,
-          payload: sealed.payload,
+          payload,
           channel: row.channel,
           messageId: row.document_id,
           notAfter: Number(row.not_after),
@@ -422,6 +486,11 @@ function createOutbox(ctx, deps) {
           settings,
           fetchImpl: ctx.fetchImpl,
         });
+      try {
+        result =
+          row.channel === 'whatsapp' && adapter.needsContent?.(sealed.payload)
+            ? await sendWindowContent(config, sealed.payload, send)
+            : await send(sealed.payload);
       } catch (error) {
         result = {
           outcome: 'ambiguous',
@@ -435,9 +504,16 @@ function createOutbox(ctx, deps) {
         break;
       }
       if (result.accountProblem) await deps.accounts.setHealth(account.id, false, result.code);
+      const templateProblem = Boolean(result.templateProblem) && sealed.payload.kind === 'template';
+      if (templateProblem)
+        await onTemplateRefused({ ...row, account_id: account.id }, result.code, sealed.payload).catch((error) =>
+          ctx.log.warn(`[magic-messagegate] template status not stored: ${error?.code || error?.name || 'Error'}`)
+        );
       // Only move on to the next account when the provider certainly did not
-      // take the message (throttled/unreachable) or the account itself is broken.
-      const tryNext = result.outcome === 'transient' || (result.outcome === 'rejected' && result.accountProblem);
+      // take the message (throttled/unreachable), or the account itself or
+      // its copy of the template is the problem.
+      const tryNext =
+        result.outcome === 'transient' || (result.outcome === 'rejected' && (result.accountProblem || templateProblem));
       if (!tryNext) break;
     }
 
@@ -599,6 +675,11 @@ function createOutbox(ctx, deps) {
     /** @param {(row: object, code: string) => Promise<object|null>} fn */
     setFailureHandler(fn) {
       onFailure = fn;
+    },
+
+    /** @param {(row: object, code: string, payload: object) => Promise<void>} fn - An account refused its copy of a template. */
+    setTemplateRefusedHandler(fn) {
+      onTemplateRefused = fn;
     },
 
     /**
@@ -850,12 +931,26 @@ function createOutbox(ctx, deps) {
     },
 
     /**
+     * @param {string} providerMessageId - Message another one quotes.
+     * @param {string} owner - `twilio:AC…` of the request's signature.
+     * @returns {Promise<boolean>} It was sent through this provider account.
+     */
+    async sentThrough(providerMessageId, owner) {
+      const row = await ctx
+        .knex(T.messages)
+        .where('provider_message_id', String(providerMessageId).slice(0, 128))
+        .first();
+      return Boolean(row) && belongsTo(row, owner);
+    },
+
+    /**
      * Applies a provider status (webhook). Statuses only move forward;
      * `failed` after `sent` (or `held`) is accepted, `failed` after delivery
      * is ignored. Leaving `held` records a `released` event and clears the
      * hold code.
      *
-     * @param {{providerMessageId: string, status: 'sent'|'delivered'|'read'|'failed', at?: number, code?: string|null}} update
+     * @param {{providerMessageId: string, status: 'sent'|'delivered'|'read'|'failed', at?: number, code?: string|null, owner?: string|null}} update -
+     *   `owner`: provider account that signed the report (see `belongsTo`)
      * @param {number} [tries] - Attempts when another report changes the message at the same moment.
      * @returns {Promise<object|null>} The updated row or null.
      */
@@ -874,14 +969,19 @@ function createOutbox(ctx, deps) {
           provider_message_id: providerId,
           status: update.status,
           code: update.code ? String(update.code).slice(0, 64) : null,
+          owner: update.owner || null,
           at,
           created_at: ctx.now(),
         };
         await ctx.knex(T.earlyStatuses).insert(early);
         row = await find();
         if (!row) return null;
-        await ctx.knex(T.earlyStatuses).where({ provider_message_id: providerId, status: update.status }).del();
+        await ctx
+          .knex(T.earlyStatuses)
+          .where({ provider_message_id: providerId, status: update.status, owner: early.owner })
+          .del();
       }
+      if (!(await belongsTo(row, update.owner))) return null;
       const current = row.status;
       if (update.status === 'failed') {
         if (!['sent', 'held', 'uncertain', 'queued'].includes(current)) return row;

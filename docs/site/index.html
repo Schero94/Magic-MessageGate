@@ -49,7 +49,7 @@
             "@id": "https://schero94.github.io/Magic-MessageGate/#software",
             "name": "Magic MessageGate",
             "alternateName": "strapi-plugin-magic-messagegate",
-            "description": "Free Strapi 5 plugin for WhatsApp (Meta Cloud API), RCS (Twilio), Telegram and SMS: one message in the native form of every channel, automatic channel choice with SMS last, exactly-once sending, delivery and read tracking, inbound replies and files, consent and GDPR tools.",
+            "description": "Free Strapi 5 plugin for WhatsApp (Meta Cloud API or Twilio), RCS (Twilio), Telegram and SMS: one message in the native form of every channel, automatic channel choice with SMS last, exactly-once sending, delivery and read tracking, inbound replies and files, consent and GDPR tools.",
             "softwareVersion": "__PACKAGE_VERSION__",
             "applicationCategory": "DeveloperApplication",
             "applicationSubCategory": "Strapi plugin",
@@ -114,6 +114,14 @@
               },
               {
                 "@type": "Question",
+                "name": "Does WhatsApp also work without a Meta app?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes, through Twilio. You register the number in the Twilio Console and pay Twilio: Meta's price plus a fee per message. Templates, buttons, replies, delivery and read receipts work the same."
+                }
+              },
+              {
+                "@type": "Question",
                 "name": "Can I connect my personal WhatsApp number?",
                 "acceptedAnswer": {
                   "@type": "Answer",
@@ -141,7 +149,7 @@
                 "name": "What does it cost?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond 1,000 per number and month; Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if you turn them on. Telegram and the sandbox are free."
+                  "text": "MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond 1,000 per number and month (plus Twilio's fee when WhatsApp runs through Twilio); Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if you turn them on. Telegram and the sandbox are free."
                 }
               }
             ]
@@ -290,8 +298,8 @@
             <article class="card">
               <h3>Four channels, one API</h3>
               <p>
-                WhatsApp through Meta's Cloud API, RCS through Twilio, Telegram through the Bot API, SMS through seven.io
-                or Twilio. No vendor SDKs.
+                WhatsApp through Meta's Cloud API or Twilio, RCS through Twilio, Telegram through the Bot API, SMS through
+                seven.io or Twilio. With two accounts on a channel, the second takes over when the first can't send.
               </p>
             </article>
             <article class="card">
@@ -307,7 +315,7 @@
               <p>
                 Start from a ready text in five languages, insert variables from a menu and add languages under one key.
                 A preview per channel, a test send and the SMS part count. WhatsApp templates are submitted to Meta from
-                Strapi, and their approval status updates by itself.
+                Strapi, directly or through Twilio, and their approval status updates by itself.
               </p>
             </article>
             <article class="card">
@@ -510,16 +518,29 @@
             </figure>
             <figure class="shot">
               <picture>
-                <source media="(prefers-color-scheme: dark)" srcset="./img/connect-whatsapp-dark.png" />
+                <source media="(prefers-color-scheme: dark)" srcset="./img/connect-channel-dark.png" />
                 <img
-                  src="./img/connect-whatsapp.png"
+                  src="./img/connect-channel.png"
                   width="1440"
                   height="900"
                   loading="lazy"
-                  alt="Dialog to connect a WhatsApp number through Meta"
+                  alt="Dialog to connect a channel, with WhatsApp through Meta or Twilio, RCS, Telegram and SMS"
                 />
               </picture>
-              <figcaption>Connect WhatsApp through Meta</figcaption>
+              <figcaption>Connect a channel</figcaption>
+            </figure>
+            <figure class="shot">
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="./img/connect-whatsapp-twilio-dark.png" />
+                <img
+                  src="./img/connect-whatsapp-twilio.png"
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  alt="Form to connect WhatsApp through Twilio: the login of the RCS account is taken over, only the number is missing"
+                />
+              </picture>
+              <figcaption>WhatsApp through Twilio needs only the number</figcaption>
             </figure>
             <figure class="shot">
               <picture>
@@ -595,6 +616,15 @@
           </ol>
           <h3>WhatsApp</h3>
           <p>
+            WhatsApp works in two ways, and your code is the same for both. <strong>Through Meta's Cloud API</strong> you
+            need a Meta app and pay Meta. <strong>Through Twilio</strong> you need a WhatsApp number in the Twilio Console
+            and no Meta app; you pay Meta's price plus Twilio's fee per message
+            (<a href="https://www.twilio.com/en-us/whatsapp/pricing">pricing</a>). If Twilio already sends your SMS or RCS,
+            MessageGate takes over that login and only needs the number. With both connected, one takes over when the
+            other fails.
+          </p>
+          <h4>Through Meta</h4>
+          <p>
             You need a Meta business portfolio, a Meta app with the WhatsApp product and a payment method. Meta charges per
             delivered template message, and since 2026-10-01 also for utility templates inside the 24-hour window and
             for service messages beyond 1,000 per number and month (<a href="https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing">pricing</a>). Subscribe the Meta
@@ -606,6 +636,13 @@
             <code>https://connect.facebook.net</code> in <code>script-src</code> and <code>https://www.facebook.com</code>
             in <code>frame-src</code> of Strapi's security middleware. The
             <a href="https://github.com/Schero94/Magic-MessageGate#connect-your-channels">README</a> has the full setup.
+          </p>
+          <h4>Through Twilio</h4>
+          <p>
+            <a href="https://www.twilio.com/docs/whatsapp/self-sign-up">Register your number</a> as a WhatsApp sender in
+            the Twilio Console, then open <strong>Accounts → Connect a channel → WhatsApp with Twilio</strong> and enter it.
+            MessageGate tests the connection and sets its webhook at Twilio, unless another address is already set there.
+            To try it first, use <a href="https://www.twilio.com/docs/whatsapp/sandbox">Twilio's sandbox</a>.
           </p>
         </section>
 
@@ -624,6 +661,35 @@
     idempotencyKey: 'order-shipped-A-10423',
   });</code></pre>
           </div>
+          <h3>Set up from code</h3>
+          <div class="code-card">
+            <pre><code>// src/index.js, bootstrap({ strapi })
+await strapi.plugin('magic-messagegate').service('templates').define({
+  key: 'appointment_reminder',
+  language: 'en',
+  name: 'Appointment reminder',
+  channels: ['rcs', 'whatsapp', 'telegram', 'sms'],
+  message: {
+    text: 'Hello {{first_name}}, does {{time}} still suit you?',
+    answers: {
+      kind: 'buttons',
+      options: [
+        { title: 'Yes', payload: 'yes' },
+        { title: 'No', payload: 'no' },
+      ],
+    },
+  },
+  variables: [
+    { name: 'first_name', example: 'Anna' },
+    { name: 'time', example: '14:30' },
+  ],
+  submit: true,
+});</code></pre>
+          </div>
+          <p>
+            Accounts and settings work the same way with <code>accounts.define</code> and <code>settings.update</code>.
+            At every start MessageGate creates what is missing, changes what differs and leaves the rest alone.
+          </p>
           <h3>From another service</h3>
           <div class="code-card">
             <pre><code>curl -X POST https://cms.example.com/api/magic-messagegate/messages \
@@ -636,7 +702,8 @@
             <code>200</code> with <code>duplicate: true</code> for a repeated idempotency key, and the plan without
             sending for <code>"dryRun": true</code>. Other routes: <code>GET /messages/:id</code>,
             <code>POST /consent</code>, <code>POST /telegram-link</code>, <code>POST /lookup</code>,
-            <code>POST /capabilities</code>, <code>POST /templates/render</code>, and for inbound messages (a separate
+            <code>POST /capabilities</code>, <code>POST /templates/render</code>, for templates (a separate
+            permission) <code>GET /templates</code>, <code>PUT /templates/:key/:language</code>, and for inbound messages (a separate
             permission) <code>GET /inbound</code>, <code>GET /inbound/:id/media</code>,
             <code>POST /inbound/:id/reply</code>, <code>GET /conversations/:contactId</code>.
           </p>
@@ -760,6 +827,13 @@ module.exports = { 'magic-messagegate': { enabled: true, config: sandboxConfig()
               </p>
             </details>
             <details>
+              <summary>Does WhatsApp also work without a Meta app?</summary>
+              <p>
+                Yes, through Twilio. You register the number in the Twilio Console and pay Twilio: Meta's price plus a fee
+                per message. Templates, buttons, replies, delivery and read receipts work the same.
+              </p>
+            </details>
+            <details>
               <summary>Can I connect my personal WhatsApp number?</summary>
               <p>
                 No. Only a WhatsApp Business App number (coexistence) or a new number can be connected through the
@@ -788,7 +862,7 @@ module.exports = { 'magic-messagegate': { enabled: true, config: sandboxConfig()
               <p>
                 MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and
                 since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond
-                1,000 per number and month; Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if
+                1,000 per number and month (plus Twilio's fee when WhatsApp runs through Twilio); Twilio per RCS message, seven.io or Twilio per SMS, and paid lookups if
                 you turn them on. Telegram and the sandbox are free.
               </p>
             </details>

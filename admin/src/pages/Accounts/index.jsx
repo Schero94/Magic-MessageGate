@@ -17,7 +17,7 @@ import { useReturnFocus } from '../../hooks/useReturnFocus';
 import { ToneBadge } from '../../components/ui/StatusBadge';
 import { useT } from '../../hooks/useT';
 import { CHANNELS, channelLabels, providerLabels } from '../../utils/channels';
-import { webhookHint, webhookRegistrationView } from '../../utils/providers.mjs';
+import { webhookHint, webhookRegistrationView, whatsappSenderNotice } from '../../utils/providers.mjs';
 import { reasonText } from '../../utils/reasons';
 import { AccountWizard } from './AccountWizard';
 
@@ -145,6 +145,9 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
   const channels = channelLabels(t);
   const providers = providerLabels(t);
   const health = account.health?.status || 'unknown';
+  const senderNotice = account.webhookUrl ? whatsappSenderNotice(t, account.whatsappSender) : null;
+  // Both providers hand WhatsApp templates to Meta for review.
+  const canSync = rbac.templates.manage && account.channel === 'whatsapp';
   const healthLabel = {
     ok: t('accounts.health.ok', 'Connected'),
     error: t('accounts.health.error', 'Connection problem'),
@@ -198,10 +201,10 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
         message: result?.imported
           ? t(
               'accounts.sync.doneImported',
-              '{updated} template statuses updated from Meta, {imported} authentication templates imported.',
+              '{updated} template statuses updated, {imported} authentication templates imported.',
               { updated: result?.updated ?? 0, imported: result.imported }
             )
-          : t('accounts.sync.done', '{updated} template statuses updated from Meta.', {
+          : t('accounts.sync.done', '{updated} template statuses updated.', {
               updated: result?.updated ?? 0,
             }),
       });
@@ -279,7 +282,7 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
             hint={
               account.provider === 'telegram'
                 ? t('accounts.webhookUrl.telegram', 'Registered with Telegram automatically on "Test connection".')
-                : webhookHint(t, account.provider)
+                : webhookHint(t, account.provider, account.channel)
             }
           />
         ) : (
@@ -300,18 +303,24 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
           </Notice>
         ) : null}
 
+        {senderNotice ? (
+          <Notice variant={senderNotice.variant} title={senderNotice.title}>
+            {senderNotice.text}
+          </Notice>
+        ) : null}
+
         {account.provider === 'seven' ? (
           <SevenWebhook account={account} canManage={rbac.accounts.manage} onChanged={onChanged} />
         ) : null}
 
-        {rbac.accounts.manage || (rbac.templates.manage && account.provider === 'meta') ? (
+        {rbac.accounts.manage || canSync ? (
           <Flex gap={2} wrap="wrap" marginTop="auto" paddingTop={2}>
             {rbac.accounts.manage ? (
               <Button variant="secondary" startIcon={<Lightning />} onClick={test} loading={testing}>
                 {t('accounts.test', 'Test connection')}
               </Button>
             ) : null}
-            {rbac.templates.manage && account.provider === 'meta' ? (
+            {canSync ? (
               <Button variant="tertiary" startIcon={<ArrowClockwise />} onClick={sync} loading={syncing}>
                 {t('accounts.sync', 'Sync templates')}
               </Button>
@@ -419,7 +428,7 @@ export const AccountsPage = () => {
         <AccountWizard
           mode={wizard.mode}
           account={wizard.account}
-          hasDefault={(channel) => (data || []).some((a) => a.channel === channel && a.isDefault)}
+          accounts={data || []}
           onClose={() => {
             setWizard(null);
             focus.restore();

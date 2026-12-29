@@ -353,6 +353,7 @@ function createContacts(ctx) {
         accounts: rows.filter((r) => Number(r.last_inbound_at) > since).map((r) => Number(r.account_id)),
         legacy: rows.length === 0 && Number(row?.wa_inbound_at || 0) > since,
         anyKnown: rows.length > 0,
+        lastAccount: rows.length ? Number(rows[0].account_id) : null,
       };
     },
 
@@ -499,6 +500,11 @@ function createContacts(ctx) {
         revoked_at: status === 'revoked' ? now : null,
         updated_at: now,
       };
+      const before = await ctx.knex(T.consents).where({ contact_id: contactId, channel }).first('status');
+      // Twilio does not report when somebody allows marketing messages again.
+      // A consent given anew ends the stop; repeating the old one does not.
+      if (channel === 'whatsapp' && status === 'granted' && before?.status === 'revoked')
+        await api.setWhatsappMarketing(contactId, false);
       const updated = await ctx.knex(T.consents).where({ contact_id: contactId, channel }).update(values);
       if (affected(updated) === 0) {
         try {

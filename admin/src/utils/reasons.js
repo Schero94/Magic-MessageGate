@@ -17,11 +17,14 @@ export function reasonText(t, code) {
     case 'TWILIO_20003':
       return t('reason.HTTP_401', 'The provider rejected the credentials. Check them and test again.');
     case 'META_131026':
+    case 'TWILIO_63003':
+    case 'TWILIO_63024':
       return t(
         'reason.META_131026',
         'WhatsApp could not deliver to this number (not on WhatsApp, terms not accepted or an old app). MessageGate skips WhatsApp for 30 days or until the contact writes.'
       );
     case 'META_131047':
+    case 'TWILIO_63016':
       return t(
         'reason.META_131047',
         'More than 24 hours since the last message from the contact. Only templates can be sent.'
@@ -32,6 +35,8 @@ export function reasonText(t, code) {
         'Meta held back this marketing message to protect the user experience. MessageGate tries again after a few hours, before the message deadline.'
       );
     case 'META_131050':
+    case 'TWILIO_63033':
+    case 'TWILIO_63050':
       return t(
         'reason.META_131050',
         'The contact stopped marketing messages from this business. MessageGate sends no more marketing templates until the contact resumes them.'
@@ -177,6 +182,8 @@ export function reasonText(t, code) {
       );
     case 'TWILIO_20429':
     case 'TWILIO_21611':
+    case 'TWILIO_63017':
+    case 'TWILIO_63018':
       return t(
         'reason.TWILIO_THROTTLED',
         'Twilio throttled the request (too many requests or a full sender queue). MessageGate retries later.'
@@ -187,6 +194,70 @@ export function reasonText(t, code) {
         'reason.TWILIO_SENDER',
         'The sender number is not a valid message-capable Twilio number for this account or destination.'
       );
+    case 'TWILIO_63002':
+    case 'TWILIO_63007':
+    case 'TWILIO_63008':
+      return t(
+        'reason.TWILIO_63007',
+        'Twilio knows no WhatsApp sender with this number. Check the number and that it is registered for WhatsApp in this Twilio account.'
+      );
+    case 'WHATSAPP_SENDER_OFFLINE':
+      return t(
+        'reason.WHATSAPP_SENDER_OFFLINE',
+        'The WhatsApp number is not online at Twilio yet. Finish its registration in the Twilio Console under WhatsApp senders.'
+      );
+    case 'TWILIO_63001':
+    case 'TWILIO_63020':
+    case 'TWILIO_63051':
+    case 'TWILIO_63059':
+    case 'TWILIO_63112':
+      return t(
+        'reason.TWILIO_WHATSAPP_ACCOUNT',
+        'Meta does not let Twilio send from this number: the WhatsApp Business Account is not linked, locked or moved. Twilio Console > WhatsApp senders shows what to do.'
+      );
+    case 'TWILIO_63038':
+      return t('reason.TWILIO_63038', 'The Twilio account has used up its daily number of messages.');
+    case 'TWILIO_63014':
+      return t('reason.TWILIO_63014', 'WhatsApp blocked the message because of something the recipient did.');
+    case 'TWILIO_63015':
+      return t(
+        'reason.TWILIO_63015',
+        'The Twilio sandbox only reaches phones that joined it within the last three days. Send the join code from that phone.'
+      );
+    case 'TWILIO_63032':
+      return t(
+        'reason.TWILIO_63032',
+        'WhatsApp does not deliver to this number at the moment because it is part of a Meta experiment.'
+      );
+    case 'TWILIO_63034':
+      return t('reason.TWILIO_63034', 'The file is larger than the channel allows.');
+    case 'TWILIO_63040':
+      return t('reason.TWILIO_63040', 'Meta rejected this template.');
+    case 'TWILIO_63041':
+      return t('reason.META_132015', 'Meta paused the template because of low quality.');
+    case 'TWILIO_63042':
+      return t('reason.META_132016', 'Meta disabled the template permanently because of low quality.');
+    case 'TWILIO_63049':
+      return t(
+        'reason.TWILIO_63049',
+        'Meta held back this marketing message to protect the user experience. Try again on another day.'
+      );
+    case 'TWILIO_63053':
+      return t(
+        'reason.TWILIO_63053',
+        'A new template needs up to ten minutes until every part of Twilio knows it. MessageGate tries again.'
+      );
+    case 'TWILIO_63005':
+    case 'TWILIO_63013':
+    case 'TWILIO_63021':
+    case 'TWILIO_63027':
+    case 'TWILIO_63028':
+    case 'TWILIO_63030':
+    case 'TWILIO_21655':
+    case 'TWILIO_21656':
+      return t('reason.TWILIO_CONTENT', 'WhatsApp refused the content of the message.');
+    case 'TEXT_TOO_LONG':
+      return t('reason.TEXT_TOO_LONG', 'The text is too long for this provider. Twilio takes up to 1,600 characters.');
     case 'TWILIO_21408':
       return t('reason.TWILIO_21408', 'SMS to this country is not enabled in the Twilio geo permissions.');
     case 'TWILIO_21612':
