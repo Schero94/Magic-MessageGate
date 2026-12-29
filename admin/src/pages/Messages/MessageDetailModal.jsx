@@ -1,7 +1,8 @@
 import { useCallback, useState } from 'react';
 import { Box, Button, Checkbox, Dialog, Flex, Grid, Modal, Typography } from '@strapi/design-system';
-import { ArrowClockwise, Check, CheckCircle, Cross, Trash } from '@strapi/icons';
+import { ArrowClockwise, Check, CheckCircle, Clock, Trash } from '@strapi/icons';
 import { ConfirmDialog } from '@strapi/strapi/admin';
+import { useNavigate } from 'react-router-dom';
 
 import { ConfirmAction } from '../../components/ui/ConfirmAction';
 import { contactKindText } from '../../components/ui/ContactName';
@@ -14,9 +15,12 @@ import { useApi } from '../../hooks/useApi';
 import { useLoad } from '../../hooks/useLoad';
 import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
+import { PLUGIN_ID } from '../../pluginId';
 import { STATUS_VARIANT, channelLabels, eventLabels } from '../../utils/channels';
+import { contactName } from '../../utils/contacts.mjs';
 import { messageActions, progressSteps } from '../../utils/messages.mjs';
 import { reasonText } from '../../utils/reasons';
+import { Replies, SentContent } from './MessageContent';
 
 const EVENT_VARIANT = {
   ...STATUS_VARIANT,
@@ -116,17 +120,19 @@ const RetryAction = ({ needsConfirm, onRetry }) => {
 };
 
 /**
- * Message detail: recipient, routing, progress (sent, delivered, read),
- * the full event timeline with reason codes, fallbacks, and the recovery
- * actions the current status allows.
+ * Message detail: what was sent to whom, progress (sent, delivered, read),
+ * the replies with the number they came from, routing, the full event
+ * timeline with reason codes, fallbacks, and the recovery actions the
+ * current status allows.
  *
- * @param {{ id: string, onClose: () => void, onChanged: () => void }} props - Props.
+ * @param {{ id: string, onOpen: (id: string) => void, onClose: () => void, onChanged: () => void }} props - Message id, handler that opens another message, close and change handlers.
  * @returns {JSX.Element} Modal.
  */
-export const MessageDetailModal = ({ id, onClose, onChanged }) => {
+export const MessageDetailModal = ({ id, onOpen, onClose, onChanged }) => {
   const t = useT();
   const api = useApi();
   const act = useAction();
+  const navigate = useNavigate();
   const rbac = useMgRBAC();
   const loader = useCallback(() => api.get(`/messages/${id}`), [api, id]);
   const { data: m, error, reload } = useLoad(loader);
@@ -162,6 +168,7 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
       }
     );
 
+  const recipient = contactName(m?.recipient) || t('messages.erased', 'Erased contact');
   const allowed = m ? messageActions(m) : null;
   const canManage = rbac.messages.manage;
   const stepLabels = {
@@ -184,11 +191,16 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
             <LoadingState />
           ) : (
             <Flex direction="column" alignItems="stretch" gap={6}>
-              <Flex gap={2} wrap="wrap" alignItems="center">
-                <MessageStatusBadge status={m.status} />
-                <Typography variant="omega" textColor="neutral600">
-                  {channels[m.channel] || m.channel} · {m.templateKey || t('messages.freeText', 'Free text')}
+              <Flex direction="column" alignItems="flex-start" gap={2}>
+                <Typography variant="beta" tag="h3" style={{ overflowWrap: 'anywhere' }}>
+                  {t('message.to', 'To {contact}', { contact: recipient })}
                 </Typography>
+                <Flex gap={2} wrap="wrap" alignItems="center">
+                  <MessageStatusBadge status={m.status} />
+                  <Typography variant="omega" textColor="neutral600">
+                    {channels[m.channel] || m.channel} · {m.templateKey || t('messages.freeText', 'Free text')}
+                  </Typography>
+                </Flex>
               </Flex>
 
               {m.status === 'held' ? (
@@ -238,7 +250,7 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
                         {step.done ? (
                           <CheckCircle fill="success600" aria-hidden />
                         ) : (
-                          <Cross fill="neutral500" aria-hidden />
+                          <Clock fill="neutral500" aria-hidden />
                         )}
                         <Flex direction="column" alignItems="flex-start">
                           <Typography fontWeight="semiBold" textColor={step.done ? 'success700' : 'neutral700'}>
@@ -262,14 +274,34 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
                 </Typography>
               ) : null}
 
+              <SentContent m={m} />
+              <Replies
+                m={m}
+                onConversation={
+                  rbac.inbound.read && m.recipient?.id
+                    ? () => navigate(`/plugins/${PLUGIN_ID}/inbox/${encodeURIComponent(m.recipient.id)}`)
+                    : undefined
+                }
+              />
+
               <Box tag="dl">
                 <Grid.Root gap={4}>
                   <Grid.Item col={6} xs={12}>
                     <Fact label={t('message.recipient', 'Recipient')}>
-                      {m.recipient?.phoneMasked || m.recipient?.waHandle || t('messages.erased', 'Erased contact')}
+                      {recipient}
                       {contactKindText(t, m.recipient) ? (
                         <Typography variant="pi" textColor="neutral600" tag="span" style={{ display: 'block' }}>
                           {contactKindText(t, m.recipient)}
+                        </Typography>
+                      ) : null}
+                    </Fact>
+                  </Grid.Item>
+                  <Grid.Item col={6} xs={12}>
+                    <Fact label={t('message.account', 'Sent through')}>
+                      {m.account?.name || t('message.account.none', 'No account yet')}
+                      {m.account?.sender ? (
+                        <Typography variant="pi" textColor="neutral600" tag="span" style={{ display: 'block' }}>
+                          {m.account.sender}
                         </Typography>
                       ) : null}
                     </Fact>
@@ -344,9 +376,12 @@ export const MessageDetailModal = ({ id, onClose, onChanged }) => {
                     {t('message.fallbacks', 'Fallback messages')}
                   </Typography>
                   {m.fallbacks.map((f) => (
-                    <Flex key={f.id} gap={2}>
+                    <Flex key={f.id} gap={2} wrap="wrap" alignItems="center">
                       <Typography>{channels[f.channel] || f.channel}</Typography>
                       <MessageStatusBadge status={f.status} />
+                      <Button variant="tertiary" size="S" onClick={() => onOpen(f.id)}>
+                        {t('message.fallback.open', 'Open message')}
+                      </Button>
                     </Flex>
                   ))}
                 </Flex>

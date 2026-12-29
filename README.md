@@ -15,13 +15,14 @@ Send a template from your Strapi code, or from any other service, with one call.
 
 **send → receive → process → automate**: `messages.send` → `messagegate.message.received` → `inbound.get` / `inbound.getMedia` / `conversations.history` → `messages.reply` → `inbound.markProcessed`.
 
-![Message details with the delivery timeline](https://schero94.github.io/Magic-MessageGate/img/message-timeline.png)
+![Message details with the sent text, its delivery status and the replies with their number](https://schero94.github.io/Magic-MessageGate/img/message-replies.png)
 
 ## Features
 
 - **Four channels, one API.** WhatsApp through Meta's Cloud API, RCS through Twilio, Telegram through the Bot API, SMS through seven.io or Twilio. No vendor SDKs; each provider is a small HTTPS client.
-- **Templates with variables and buttons.** An editor with a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi; RCS cards become Twilio Content templates.
+- **Templates with variables and buttons.** Start from a ready text (order shipped, appointment, payment, pickup, feedback) in five languages or from an empty one, insert variables from a menu, add languages and channels under one key, send a test and copy the code. The editor has a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi; RCS cards become Twilio Content templates.
 - **Attachments.** Send a PDF, image or video from the media library or a public https URL. WhatsApp, RCS and Telegram carry the file; SMS gets a short signed download link that expires.
+- **A log of who got what.** The message list shows the number, the sent text, the status and whether the contact answered. Open a message to read the replies, each with the number it came from. Filter by number, reply, template, status, channel or date, export the result as CSV, or read the same log through the API.
 - **Inbox.** Replies, button taps, photos, documents, voice notes and locations arrive as an exactly-once event. Files are downloaded, checked (size, type, content) and stored in the media library. Answer from code or from the admin inbox.
 - **Testable.** A dry run shows the route and the rendered message without sending; a sandbox mode with magic test numbers runs your app tests without network or cost.
 - **Exactly once.** A durable outbox in your database. Each message is sent once, also with several Strapi processes, and the same `idempotencyKey` never sends twice.
@@ -91,9 +92,13 @@ Without `encryptionKey`, MessageGate falls back to `MESSAGEGATE_ENCRYPTION_KEY`,
 
 ## Screenshots
 
-![Messages with status, channel and filters](https://schero94.github.io/Magic-MessageGate/img/messages.png)
+![Message log with number, sent text, status and reply](https://schero94.github.io/Magic-MessageGate/img/messages.png)
 
-_Messages with status, channel and filters._
+_Who got which message, whether it arrived and whether they answered._
+
+![Ready texts for a new template](https://schero94.github.io/Magic-MessageGate/img/template-starters.png)
+
+_A new template starts from a ready text._
 
 ![Template editor with a live WhatsApp preview](https://schero94.github.io/Magic-MessageGate/img/template-editor.png)
 
@@ -107,15 +112,11 @@ _A conversation: inbound photo, location and the reply box._
 
 _Connect WhatsApp through Meta, including the Business App QR path._
 
-![Delivery and read rates per channel and template](https://schero94.github.io/Magic-MessageGate/img/analytics.png)
+![Delivery, read and reply rates per channel and template](https://schero94.github.io/Magic-MessageGate/img/analytics.png)
 
-_Delivery and read rates per channel and template._
+_Delivery, read and reply rates per channel and template._
 
-![RCS rich card with buttons](https://schero94.github.io/Magic-MessageGate/img/template-rcs.png)
-
-_An RCS rich card with buttons, created on Twilio._
-
-More screens (inbox, contacts, settings) are on the [docs site](https://schero94.github.io/Magic-MessageGate/#screens). Every screen in light, dark and phone width is in the [`pics/` folder on GitHub](https://github.com/Schero94/Magic-MessageGate/tree/main/pics).
+More screens (inbox, contacts, settings, RCS cards) are on the [docs site](https://schero94.github.io/Magic-MessageGate/#screens). Every screen in light, dark and phone width is in the [`pics/` folder on GitHub](https://github.com/Schero94/Magic-MessageGate/tree/main/pics).
 
 ## Connect your channels
 
@@ -231,7 +232,7 @@ await messages.send({
 // WhatsApp Manager, run "Sync templates", and pass the code (at most 15
 // characters) as variable `1`. MessageGate puts it into the body and the OTP button.
 
-const detail = await messages.get(id); // status, timeline, fallbacks
+const detail = await messages.get(id); // status, timeline, sent text, replies
 ```
 
 **Attachments.** Add `attachment: { fileId }` (media library) or `attachment: { url: 'https://…', mimeType: 'application/pdf' }`. JPEG, PNG, PDF and MP4 are allowed. WhatsApp, RCS and Telegram send the file; SMS gets a signed link valid for 72 hours (Settings → Inbox and files). A channel that can't carry the file (too large, wrong type) is skipped. Only a reference is stored, never the file.
@@ -239,6 +240,29 @@ const detail = await messages.get(id); // status, timeline, fallbacks
 **Dry run.** `messages.send(input, { dryRun: true })` returns the channel chain, which channels can be used and why not, the account and the rendered payload, without sending or charging anything. Handy in tests and before a campaign.
 
 **Variables in WhatsApp buttons.** A URL button can end in one variable, for example `https://shop.example/track/{{order_id}}`. Pass only the suffix (`order_id: 'A-10423'`); WhatsApp appends it to the URL Meta approved, so a variable can never point the button at another site. Copy-code buttons take their value from `variables` too (at most 15 characters).
+
+### Who got what, and who answered
+
+```js
+const messages = strapi.plugin('magic-messagegate').service('messages');
+
+// Messages of one template that got an answer, newest first.
+const { results } = await messages.list({ templateKey: 'appointment_reminder', replied: true }, { revealPhone: true });
+// → [{ id, status, recipient: { phone }, account: { name, sender }, content: { text }, replies: { count, lastAt } }]
+
+const { replies } = await messages.get(results[0].id, { revealPhone: true });
+for (const reply of replies.items) {
+  reply.contact.phone; // the number that answered
+  reply.text; // what it said
+  reply.replyMatch; // 'quoted' or 'recent'
+}
+```
+
+Filters: `phone`, `contactId`, `replied`, `templateKey`, `status`, `channel`, `from`, `to`, `page`, `pageSize`. Without `revealPhone` numbers are masked.
+
+**How a reply finds its message.** When the contact quotes a message or taps one of its buttons, the provider names it: `replyMatch: 'quoted'`. Most people just write back, and SMS has no quotes at all. Then the reply belongs to the last message sent to that number on that channel within 72 hours (Settings → Inbox and files): `replyMatch: 'recent'`. The admin marks these as "Matched by time". Before an irreversible step, such as a cancellation, check for `quoted` or a button payload.
+
+**What is kept.** The sent text is stored encrypted and deleted with the message after the retention period (90 days). One-time codes are never kept: authentication templates, template keys such as `login_code`, and variables such as `code`, `otp` or `pin`. For any other text that must not be stored, send with `logText: false`; to store no texts at all, turn off **Settings → Data retention → Keep sent texts**.
 
 ### From another service (Content API)
 
@@ -255,6 +279,8 @@ curl -X POST https://cms.example.com/api/magic-messagegate/messages \
 | ------ | ------------------------------------------------- | ------------------------------------------ |
 | POST   | `/api/magic-messagegate/messages`                 | send (202 new, 200 duplicate)              |
 | GET    | `/api/magic-messagegate/messages/:id`             | status and timeline                        |
+| GET    | `/api/magic-messagegate/messages`                 | the log (separate permission)              |
+| GET    | `/api/magic-messagegate/messages/:id/replies`     | replies with number (separate permission)  |
 | POST   | `/api/magic-messagegate/consent`                  | record or revoke consent                   |
 | POST   | `/api/magic-messagegate/telegram-link`            | create a Telegram link for a phone number  |
 | POST   | `/api/magic-messagegate/lookup`                   | check a number (`hlr: true` for HLR)       |
@@ -310,7 +336,7 @@ Files arrive a moment later than the message: wait for `messagegate.media.ready`
 
 ```js
 strapi.eventHub.on('messagegate.message.received', async ({ inboundId, buttonPayload, replyTo }) => {
-  if (!buttonPayload?.startsWith('appt_')) return;
+  if (!buttonPayload?.startsWith('appt_')) return; // a tapped button always names its message
   const appointment = await findAppointmentByMessage(replyTo); // replyTo = the message with the buttons
   await (buttonPayload === 'appt_yes' ? confirm(appointment) : cancel(appointment));
   await strapi.plugin('magic-messagegate').service('inbound').markProcessed(inboundId);
@@ -380,7 +406,7 @@ Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allo
 | `providers.meta.embeddedSignup`           | none                      | `appId`, `configId`, `appSecret`, `verifyToken` for Connect with Meta |
 | `providers.<name>.timeoutMs`              | built in                  | Request timeout per provider (100 to 60000)                           |
 
-**Settings page** (defaults in brackets): default country (DE), consent required (on), opt-out keywords, default channel chain (WhatsApp → RCS → SMS; installs from 1.0 keep their saved chain), up to 50 routing rules by template, tag or country, e-mail fallback through Magic Mail (off), paid lookups: Twilio line type and seven.io HLR (off, 30-day cache, 500 per month), stop sends to unassigned numbers (off), inbox retention (90 days), SMS reply window (72 hours), inbound files (media library, 25 MB), SMS download links (72 hours), outgoing webhook (off), retention (messages 90 days, webhook receipts 7 days).
+**Settings page** (defaults in brackets): default country (DE), consent required (on), opt-out keywords, default channel chain (WhatsApp → RCS → SMS; installs from 1.0 keep their saved chain), up to 50 routing rules by template, tag or country, e-mail fallback through Magic Mail (off), paid lookups: Twilio line type and seven.io HLR (off, 30-day cache, 500 per month), stop sends to unassigned numbers (off), inbox retention (90 days), time to match replies without a quote (72 hours), inbound files (media library, 25 MB), SMS download links (72 hours), outgoing webhook (off), retention (messages 90 days, webhook receipts 7 days), keep sent texts (on).
 
 ### Sandbox for tests and CI
 
@@ -396,22 +422,24 @@ In sandbox mode no message leaves the server. Test numbers decide the outcome: `
 
 Settings → Administration Panel → Roles → Plugins → Magic MessageGate:
 
-| Permission               | Allows                                                   |
-| ------------------------ | -------------------------------------------------------- |
-| Accounts: read / manage  | see accounts / connect, edit, test and delete them       |
-| Templates: read / manage | see and preview templates / create, edit and delete them |
-| Templates: submit        | send WhatsApp templates to Meta for approval             |
-| Messages: read / send    | see messages and timelines / send from the admin         |
-| Messages: manage         | retry, discard, mark as sent                             |
-| Inbox: read              | see inbound messages, files and conversations            |
-| Inbox: manage            | mark inbound messages as processed                       |
-| Contacts: read           | see contacts, run the free number check                  |
-| Contacts: manage         | change consent, link Telegram, erase, run paid lookups   |
-| Contacts: export         | GDPR export of a contact                                 |
-| Analytics: read          | see analytics                                            |
-| Settings: read / update  | see / change the settings                                |
+| Permission               | Allows                                                                   |
+| ------------------------ | ------------------------------------------------------------------------ |
+| Accounts: read / manage  | see accounts / connect, edit, test and delete them                       |
+| Templates: read / manage | see and preview templates / create, edit and delete them                 |
+| Templates: submit        | send WhatsApp templates to Meta for approval                             |
+| Messages: read / send    | see messages, sent texts and timelines / send from the admin             |
+| Messages: manage         | retry, discard, mark as sent                                             |
+| Inbox: read              | see inbound messages, files and conversations                            |
+| Inbox: manage            | mark inbound messages as processed                                       |
+| Contacts: read           | see contacts and full phone numbers, run the free number check           |
+| Contacts: manage         | change consent, link Telegram, erase, run paid lookups                   |
+| Contacts: export         | GDPR export of a contact; with Messages: read, the CSV export of the log |
+| Analytics: read          | see analytics                                                            |
+| Settings: read / update  | see / change the settings                                                |
 
-For the Content API, tick the MessageGate actions on the API token. The inbound routes (text and files) are separate actions (`inbound-api`), so a token that only sends cannot read replies.
+Phone numbers in messages and the inbox are masked for roles without **Contacts: read**, and reply texts need **Inbox: read**.
+
+For the Content API, tick the MessageGate actions on the API token. The inbound routes (`inbound-api`) and the message log (`log-api`) are separate actions, so a token that only sends cannot read replies, numbers or texts.
 
 ## Consent and privacy
 
@@ -419,7 +447,8 @@ For the Content API, tick the MessageGate actions on the API token. The inbound 
 - An opt-out keyword in an incoming WhatsApp, SMS or Telegram message revokes consent for that channel right away, for every process.
 - Phone numbers and Telegram chat IDs are stored encrypted and looked up by a keyed hash. Logs only show a short hash prefix, events show none.
 - Inbound text, captions and locations are stored encrypted; inbound files go to the media library. Both are deleted after the inbox retention period.
-- Messages and their events are deleted after the retention period; outbound message content is removed as soon as a message is delivered.
+- Messages, their sent texts and their events are deleted after the retention period. The send payload is removed as soon as a message is delivered; the text for the log is stored separately, encrypted, and can be switched off. One-time codes are never kept.
+- The CSV export contains phone numbers and texts in plain form. Treat the file like any other customer list.
 - **Contacts → Export** returns everything stored about one person, including inbound messages; **Erase** deletes it, including inbound files.
 - `metadata` and `tags` are stored in plain text. Don't put personal data there.
 

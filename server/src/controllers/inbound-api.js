@@ -58,6 +58,7 @@ module.exports = ({ strapi }) => {
               channel: z.enum(['whatsapp', 'rcs', 'telegram', 'sms']).optional(),
               kind: z.enum(['text', 'button', 'media', 'location', 'other']).optional(),
               contactId: docId.optional(),
+              replyTo: docId.optional(),
               processed: z.enum(['true', 'false']).optional(),
               from: z.coerce.number().int().positive().optional(),
               to: z.coerce.number().int().positive().optional(),

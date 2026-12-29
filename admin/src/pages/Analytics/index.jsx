@@ -1,19 +1,5 @@
 import { useCallback } from 'react';
-import {
-  Box,
-  Field,
-  Flex,
-  Grid,
-  SingleSelect,
-  SingleSelectOption,
-  Table,
-  Tbody,
-  Td,
-  Th,
-  Thead,
-  Tr,
-  Typography,
-} from '@strapi/design-system';
+import { Box, Field, Flex, Grid, SingleSelect, SingleSelectOption, Typography } from '@strapi/design-system';
 import { ChartPie } from '@strapi/icons';
 import { useQueryParams } from '@strapi/strapi/admin';
 import { useIntl } from 'react-intl';
@@ -27,6 +13,7 @@ import { useT } from '../../hooks/useT';
 import { channelLabels } from '../../utils/channels';
 import { formatRate, rangeFor } from '../../utils/format.mjs';
 import { reasonText } from '../../utils/reasons';
+import { RateTable, ratio } from './RateTable';
 
 const RANGES = ['today', '7d', '30d', '90d'];
 
@@ -55,24 +42,6 @@ const Kpi = ({ label, value, note }) => (
 );
 
 /**
- * Rate cell with a bar.
- *
- * @param {{ rate: number | null, label: string, locale: string }} props - Rate in percent.
- * @returns {JSX.Element} Cell content.
- */
-const Rate = ({ rate, label, locale }) => (
-  <Flex direction="column" alignItems="stretch" gap={1} minWidth="9rem">
-    <Typography textColor="neutral800">{formatRate(rate === null ? null : rate / 100, locale)}</Typography>
-    {rate !== null ? (
-      // Decorative bar; the percentage above is the accessible value.
-      <Box background="neutral150" hasRadius height="0.6rem" width="100%" overflow="hidden" aria-hidden title={label}>
-        <Box background="success500" height="100%" width={`${Math.max(0, Math.min(100, rate))}%`} />
-      </Box>
-    ) : null}
-  </Flex>
-);
-
-/**
  * Delivery and read rates per channel and template, failures with reasons,
  * fallback usage and WhatsApp pricing categories.
  *
@@ -95,47 +64,13 @@ export const AnalyticsPage = () => {
   };
   const totals = data?.totals;
 
-  const rateHeaders = (
-    <>
-      <Th>
-        <Typography variant="sigma">{t('analytics.col.total', 'Messages')}</Typography>
-      </Th>
-      <Th>
-        <Typography variant="sigma">{t('analytics.col.delivery', 'Delivered')}</Typography>
-      </Th>
-      <Th>
-        <Typography variant="sigma">{t('analytics.col.read', 'Read')}</Typography>
-      </Th>
-      <Th>
-        <Typography variant="sigma">{t('analytics.col.failed', 'Failed')}</Typography>
-      </Th>
-    </>
-  );
-  const rateCells = (row, name) => (
-    <>
-      <Td>
-        <Typography textColor="neutral800">{formatNumber(row.total)}</Typography>
-      </Td>
-      <Td>
-        <Rate
-          rate={row.deliveryRate}
-          locale={locale}
-          label={t('analytics.deliveryOf', 'Delivery rate of {name}', { name })}
-        />
-      </Td>
-      <Td>
-        <Rate rate={row.readRate} locale={locale} label={t('analytics.readOf', 'Read rate of {name}', { name })} />
-      </Td>
-      <Td>
-        <Typography textColor={row.failed ? 'danger600' : 'neutral800'}>{formatNumber(row.failed)}</Typography>
-      </Td>
-    </>
-  );
-
   return (
     <SectionFrame
       title={t('analytics.title', 'Analytics')}
-      subtitle={t('analytics.subtitle', 'How many messages arrive and are read, per channel and template.')}
+      subtitle={t(
+        'analytics.subtitle',
+        'How many messages arrive, are read and get a reply, per channel and template.'
+      )}
       busy={isLoading}
     >
       <Box background="neutral0" hasRadius shadow="filterShadow" padding={4}>
@@ -166,99 +101,80 @@ export const AnalyticsPage = () => {
       ) : (
         <>
           <Grid.Root gap={4}>
-            <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
+            <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
               <Kpi
                 label={t('analytics.kpi.total', 'Messages')}
                 value={formatNumber(totals.total)}
                 note={t('analytics.kpi.sent', '{sent} accepted by providers', { sent: formatNumber(totals.sent) })}
               />
             </Grid.Item>
-            <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
+            <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
               <Kpi
                 label={t('analytics.kpi.delivery', 'Delivery rate')}
-                value={formatRate(totals.deliveryRate === null ? null : totals.deliveryRate / 100, locale)}
+                value={formatRate(ratio(totals.deliveryRate), locale)}
                 note={t('analytics.kpi.deliveryNote', 'Delivered of accepted')}
               />
             </Grid.Item>
-            <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
+            <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
               <Kpi
                 label={t('analytics.kpi.read', 'Read rate')}
-                value={formatRate(totals.readRate === null ? null : totals.readRate / 100, locale)}
+                value={formatRate(ratio(totals.readRate), locale)}
                 note={t('analytics.kpi.readNote', 'At least; not every recipient sends read receipts')}
               />
             </Grid.Item>
-            <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
+            <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
               <Kpi
-                label={t('analytics.kpi.fallbacks', 'Fallbacks')}
-                value={formatNumber(data.fallbacks?.total ?? 0)}
-                note={t('analytics.kpi.failed', '{failed} failed, {queued} waiting', {
-                  failed: formatNumber(totals.failed),
+                label={t('analytics.kpi.replies', 'Reply rate')}
+                value={formatRate(ratio(totals.replyRate), locale)}
+                note={t('analytics.kpi.repliesNote', '{replied} of {sent} sent messages were answered', {
+                  replied: formatNumber(totals.replied ?? 0),
+                  sent: formatNumber(totals.sent),
+                })}
+              />
+            </Grid.Item>
+            <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
+              <Kpi
+                label={t('analytics.kpi.failedTitle', 'Failed')}
+                value={formatNumber(totals.failed)}
+                note={t('analytics.kpi.waiting', '{queued} waiting', {
                   queued: formatNumber(
                     (data.queue?.queued ?? 0) + (data.queue?.uncertain ?? 0) + (data.queue?.held ?? 0)
                   ),
                 })}
               />
             </Grid.Item>
+            <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
+              <Kpi
+                label={t('analytics.kpi.fallbacks', 'Fallbacks')}
+                value={formatNumber(data.fallbacks?.total ?? 0)}
+                note={t('analytics.kpi.fallbacksNote', 'Sent again over the next channel')}
+              />
+            </Grid.Item>
           </Grid.Root>
 
           <SectionCard title={t('analytics.byChannel', 'By channel')}>
-            <Table colCount={5} rowCount={data.byChannel.length + 1}>
-              <Thead>
-                <Tr>
-                  <Th>
-                    <Typography variant="sigma">{t('analytics.col.channel', 'Channel')}</Typography>
-                  </Th>
-                  {rateHeaders}
-                </Tr>
-              </Thead>
-              <Tbody>
-                {data.byChannel.map((row) => (
-                  <Tr key={row.channel}>
-                    <Td>
-                      <Flex direction="column" alignItems="flex-start">
-                        <Typography fontWeight="semiBold" textColor="neutral800">
-                          {channels[row.channel] || row.channel}
-                        </Typography>
-                        {data.fallbacks?.byChannel?.[row.channel] ? (
-                          <Typography variant="pi" textColor="neutral600">
-                            {t('analytics.fallbackCount', '{count} as fallback', {
-                              count: formatNumber(data.fallbacks.byChannel[row.channel]),
-                            })}
-                          </Typography>
-                        ) : null}
-                      </Flex>
-                    </Td>
-                    {rateCells(row, channels[row.channel] || row.channel)}
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
+            <RateTable
+              label={t('analytics.byChannel', 'By channel')}
+              nameLabel={t('analytics.col.channel', 'Channel')}
+              rows={data.byChannel.map((row) => ({
+                ...row,
+                name: channels[row.channel] || row.channel,
+                note: data.fallbacks?.byChannel?.[row.channel]
+                  ? t('analytics.fallbackCount', '{count} as fallback', {
+                      count: formatNumber(data.fallbacks.byChannel[row.channel]),
+                    })
+                  : null,
+              }))}
+            />
           </SectionCard>
 
           {data.byTemplate.length ? (
             <SectionCard title={t('analytics.byTemplate', 'By template')}>
-              <Table colCount={5} rowCount={data.byTemplate.length + 1}>
-                <Thead>
-                  <Tr>
-                    <Th>
-                      <Typography variant="sigma">{t('analytics.col.template', 'Template')}</Typography>
-                    </Th>
-                    {rateHeaders}
-                  </Tr>
-                </Thead>
-                <Tbody>
-                  {data.byTemplate.map((row) => (
-                    <Tr key={row.template_key}>
-                      <Td>
-                        <Typography fontWeight="semiBold" textColor="neutral800">
-                          {row.template_key}
-                        </Typography>
-                      </Td>
-                      {rateCells(row, row.template_key)}
-                    </Tr>
-                  ))}
-                </Tbody>
-              </Table>
+              <RateTable
+                label={t('analytics.byTemplate', 'By template')}
+                nameLabel={t('analytics.col.template', 'Template')}
+                rows={data.byTemplate.map((row) => ({ ...row, name: row.template_key }))}
+              />
             </SectionCard>
           ) : null}
 

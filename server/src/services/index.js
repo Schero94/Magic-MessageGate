@@ -83,10 +83,20 @@ module.exports = {
      * @returns {Promise<object>}
      */
     reply: (inboundId, input, options) => coreFor(strapi).reply(inboundId, input, { source: 'reply', ...options }),
-    /** @param {string} id */
-    get: (id) => coreFor(strapi).outbox.detail(id),
-    /** @param {object} query */
-    list: (query) => coreFor(strapi).outbox.list(query),
+    /**
+     * One message: recipient, sent text, timeline and the replies to it.
+     *
+     * @param {string} id
+     * @param {{revealPhone?: boolean, withReplies?: boolean}} [options] - `revealPhone: true` adds full numbers.
+     */
+    get: (id, options) => coreFor(strapi).messageLog.get(id, options),
+    /**
+     * Message log, newest first, with sent text and reply count.
+     *
+     * @param {object} [query] - `page`, `pageSize`, `status`, `channel`, `templateKey`, `contactId`, `phone`, `replied`, `from`, `to`
+     * @param {{revealPhone?: boolean}} [options]
+     */
+    list: (query, options) => coreFor(strapi).messageLog.list(query, options),
     /** @param {string} id @param {{confirmDuplicateRisk?: boolean}} [options] */
     retry: (id, options) => coreFor(strapi).outbox.retry(id, options),
     /** @param {string} id */
@@ -180,10 +190,10 @@ module.exports = {
   }),
 
   inbound: ({ strapi }) => ({
-    /** @param {string} id */
-    get: (id) => coreFor(strapi).inbound.get(id),
-    /** @param {object} [query] */
-    list: (query) => coreFor(strapi).inbound.list(query),
+    /** @param {string} id @param {{revealPhone?: boolean}} [options] */
+    get: (id, options) => coreFor(strapi).inbound.get(id, options),
+    /** @param {object} [query] @param {{revealPhone?: boolean}} [options] */
+    list: (query, options) => coreFor(strapi).inbound.list(query, options),
     /** @param {string} id */
     markProcessed: (id) => coreFor(strapi).inbound.markProcessed(id),
     /**

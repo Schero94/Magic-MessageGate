@@ -461,7 +461,7 @@ test('M6: the schema upgrade keeps windows that were open before 1.4 (backfill)'
   assert.equal(Number(rows[0].wa_inbound_at), 123);
   assert.equal(rows[1].wa_inbound_at, null);
   assert.ok(await knex.schema.hasTable(T.waWindows));
-  assert.equal((await knex(T.meta).where('meta_key', 'schema_version').first()).meta_value, '3');
+  assert.equal((await knex(T.meta).where('meta_key', 'schema_version').first()).meta_value, '4');
   // A second run is a no-op.
   await ensureSchema(knex);
 });

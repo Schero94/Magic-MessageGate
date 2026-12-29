@@ -19,7 +19,7 @@
  * @see https://knexjs.org/guide/schema-builder.html
  */
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const T = Object.freeze({
   accounts: 'mg_accounts',
@@ -368,6 +368,12 @@ const COLUMNS = [
   // 1.4: the contact stopped marketing messages (error 131050 or the
   // user_preferences webhook); cleared when the user resumes them.
   [T.contacts, 'wa_marketing_stop_at', (t) => t.bigInteger('wa_marketing_stop_at')],
+  // 1.5: sent text for the message log, sealed; kept until the message
+  // retention ends (settings `retention.storeText`).
+  [T.messages, 'content_sealed', (t) => t.text('content_sealed')],
+  // 1.5: how an inbound message was linked to ours: `quoted` (the provider
+  // named the message) or `recent` (last message to the contact in the window).
+  [T.inbound, 'reply_match', (t) => t.string('reply_match', 8)],
 ];
 
 /**
@@ -386,6 +392,17 @@ const BACKFILLS = [
         .where('last_inbound_channel', 'whatsapp')
         .whereNull('wa_inbound_at')
         .update({ wa_inbound_at: knex.ref('last_inbound_at') });
+    },
+  ],
+  [
+    4,
+    // The message log counts replies per sent message.
+    async (knex) => {
+      try {
+        await knex.schema.alterTable(T.inbound, (t) => t.index(['reply_to_message_id'], 'mg_inbound_reply_idx'));
+      } catch {
+        // A parallel process created the index first.
+      }
     },
   ],
 ];

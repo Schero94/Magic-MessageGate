@@ -13,6 +13,7 @@ const { seal, tryOpen, hashValue, randomToken } = require('../utils/crypto');
 const { parsePhone } = require('../utils/phone');
 const { MessageGateError } = require('../utils/errors');
 const { newId } = require('./context');
+const { openContent } = require('./message-content');
 
 const PHONE = 'contact-phone';
 const TELEGRAM = 'contact-telegram';
@@ -372,16 +373,14 @@ function createContacts(ctx) {
     },
 
     /**
-     * @param {number} id
-     * @returns {Promise<object|null>}
-     */
-    /**
-     * Masked recipients for message lists (no full numbers leave this call).
+     * Recipients for message lists. Full numbers only leave this call when the
+     * caller checked that the user may read contacts.
      *
      * @param {number[]} ids - Internal contact ids.
-     * @returns {Promise<Map<number, {id: string, phoneMasked: string|null}>>}
+     * @param {{revealPhone?: boolean}} [options]
+     * @returns {Promise<Map<number, {id: string, phone?: string|null, phoneMasked: string|null, waHandle: string|null}>>}
      */
-    async recipientsByIds(ids) {
+    async recipientsByIds(ids, { revealPhone = false } = {}) {
       const unique = [...new Set(ids.filter((v) => v != null))];
       const map = new Map();
       if (!unique.length) return map;
@@ -393,6 +392,7 @@ function createContacts(ctx) {
         const phone = row.phone_sealed ? tryOpen(row.phone_sealed, PHONE, ctx.encryptionKey) : null;
         map.set(row.id, {
           id: row.document_id,
+          ...(revealPhone ? { phone } : {}),
           phoneMasked: phone ? `${phone.slice(0, 4)}•••${phone.slice(-2)}` : null,
           waHandle: phone ? null : waHandleOf(row),
         });
@@ -787,9 +787,16 @@ function createContacts(ctx) {
           'sent_at',
           'delivered_at',
           'read_at',
-          'failed_at'
+          'failed_at',
+          'content_sealed'
         );
-      return { contact: await api.dto(row), messages };
+      return {
+        contact: await api.dto(row),
+        messages: messages.map(({ content_sealed: sealed, ...message }) => ({
+          ...message,
+          ...openContent({ content_sealed: sealed }, ctx.encryptionKey),
+        })),
+      };
     },
 
     /**
@@ -805,7 +812,7 @@ function createContacts(ctx) {
       await ctx.knex.transaction(async (trx) => {
         await trx(T.messages)
           .where('contact_id', row.id)
-          .update({ contact_id: null, payload_sealed: null, metadata: null });
+          .update({ contact_id: null, payload_sealed: null, content_sealed: null, metadata: null });
         await trx(T.consents).where('contact_id', row.id).del();
         await trx(T.suppressions).where('contact_id', row.id).del();
         await trx(T.linkTokens).where('contact_id', row.id).del();

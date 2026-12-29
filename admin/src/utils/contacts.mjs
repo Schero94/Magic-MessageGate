@@ -55,3 +55,27 @@ export function contactKind(contact) {
   if (contact?.waHandle) return String(contact.waHandle).startsWith('@') ? 'username' : 'userId';
   return 'unknown';
 }
+
+/**
+ * How a contact is named in message lists: the full number when the server
+ * sent it (admins who may read contacts), else the masked one, else the
+ * WhatsApp handle.
+ *
+ * @param {{phone?: string | null, phoneMasked?: string | null, waHandle?: string | null} | null | undefined} contact - Contact or recipient DTO.
+ * @returns {string | null} Name, null when nothing is known.
+ */
+export function contactName(contact) {
+  return contact?.phone || contact?.phoneMasked || contact?.waHandle || null;
+}
+
+/**
+ * The phone number a list is filtered by, as typed. The admin writes query
+ * values unencoded, so the leading `+` of a number is read back from the
+ * address bar as a space.
+ *
+ * @param {unknown} value - `phone` from the URL query.
+ * @returns {string} Number, empty without a filter.
+ */
+export function phoneFilter(value) {
+  return typeof value === 'string' ? value.replace(/^ /, '+') : '';
+}

@@ -358,21 +358,25 @@ function createTemplates(ctx, deps) {
 
     /**
      * @param {{channel?: string, status?: string, search?: string}} [filters]
+     * @param {Map<number, object>} [usage] - From `analytics.templateUsage`; adds `usage` to each template.
      * @returns {Promise<object[]>}
      */
-    async list(filters = {}) {
+    async list(filters = {}, usage) {
       const q = ctx.knex(T.templates).orderBy([{ column: 'channel' }, { column: 'key' }, { column: 'language' }]);
       if (filters.channel) q.where('channel', filters.channel);
       if (filters.status) q.where('approval_status', filters.status);
       if (filters.search)
-        q.where(
-          'key',
-          'like',
-          `%${String(filters.search)
-            .replace(/[%_\\]/g, '\\$&')
-            .slice(0, 60)}%`
-        );
-      return (await q.limit(500)).map(toDto);
+        // Key or name. "_" stays a one-character wildcard: escaping it needs
+        // an ESCAPE clause that differs between databases, and it only widens the match.
+        q.where((w) => {
+          const term = String(filters.search).slice(0, 60).toLowerCase().replace(/[%\\]/g, '');
+          w.whereRaw('LOWER(??) LIKE ?', ['key', `%${term}%`]).orWhereRaw('LOWER(??) LIKE ?', ['name', `%${term}%`]);
+        });
+      const unused = { sent: 0, replied: 0, lastUsedAt: null };
+      return (await q.limit(500)).map((row) => ({
+        ...toDto(row),
+        ...(usage ? { usage: usage.get(row.id) || unused } : {}),
+      }));
     },
 
     /**
@@ -381,6 +385,17 @@ function createTemplates(ctx, deps) {
      */
     async getRow(documentId) {
       return (await ctx.knex(T.templates).where('document_id', String(documentId).slice(0, 32)).first()) || null;
+    },
+
+    /**
+     * Whether a WhatsApp authentication template uses this key, so the same
+     * key on another channel carries the one-time code as well.
+     *
+     * @param {string} key
+     * @returns {Promise<boolean>}
+     */
+    async isAuthenticationKey(key) {
+      return Boolean(await ctx.knex(T.templates).where({ key, category: 'AUTHENTICATION' }).first('id'));
     },
 
     /**

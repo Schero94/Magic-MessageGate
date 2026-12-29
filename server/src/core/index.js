@@ -17,6 +17,7 @@ const { createAnalytics } = require('./analytics');
 const { createAttachments } = require('./attachments');
 const { createInbound } = require('./inbound');
 const { createHooksOut } = require('./hooks-out');
+const { createMessageLog } = require('./message-log');
 const { ensureSchema } = require('../store/schema');
 const { MessageGateError } = require('../utils/errors');
 const { parsePhone } = require('../utils/phone');
@@ -51,6 +52,7 @@ function createCore(input) {
   outbox.setFailureHandler((row, code) => sender.onFailure(row, code));
   const inbound = createInbound(ctx, { settings, accounts, contacts, attachments });
   const webhooks = createWebhooks(ctx, { settings, accounts, templates, contacts, outbox, inbound });
+  const messageLog = createMessageLog(ctx, { outbox, inbound, contacts, accounts });
   const analytics = createAnalytics(ctx);
   hooksOut = createHooksOut(ctx, { settings });
 
@@ -65,6 +67,7 @@ function createCore(input) {
     'notAfter',
     'metadata',
     'transactional',
+    'logText',
   ];
 
   /**
@@ -198,6 +201,7 @@ function createCore(input) {
     templates,
     contacts,
     outbox,
+    messageLog,
     sender,
     webhooks,
     lookup,

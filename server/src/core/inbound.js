@@ -22,11 +22,14 @@ const { seal, tryOpen } = require('../utils/crypto');
 const { MessageGateError } = require('../utils/errors');
 const filetype = require('../utils/filetype');
 const { newId } = require('./context');
+const { openContent } = require('./message-content');
 
 const CONTENT = 'inbound-content';
 const MEDIA_REF = 'inbound-media-ref';
 const KINDS = ['text', 'button', 'media', 'location', 'other'];
 const MEDIA_RETRY_MS = [60_000, 300_000, 900_000, 3_600_000];
+/** Provider clocks (whole seconds on WhatsApp and Telegram) may differ from ours. */
+const CLOCK_SKEW_MS = 5_000;
 /** How long a provider keeps inbound media retrievable (see adapters). */
 const MEDIA_WINDOW_MS = { meta: 7 * 86_400_000, telegram: 86_400_000, twilio: 7 * 86_400_000, sandbox: 3_600_000 };
 
@@ -42,10 +45,10 @@ function createInbound(ctx, deps) {
 
   /**
    * @param {object} row
-   * @param {{withContent?: boolean, contact?: object|null, replyTo?: string|null}} [extra]
+   * @param {{withContent?: boolean, contact?: object|null, replyTo?: string|null, account?: object|null, revealPhone?: boolean}} [extra]
    * @returns {object}
    */
-  function toDto(row, { withContent = true, contact = null, replyTo = null } = {}) {
+  function toDto(row, { withContent = true, contact = null, replyTo = null, account, revealPhone = false } = {}) {
     const content = withContent ? open(row) : {};
     const phone = contact ? deps.contacts.phoneOf(contact) : null;
     const dto = {
@@ -56,12 +59,16 @@ function createInbound(ctx, deps) {
       contact: contact
         ? {
             id: contact.document_id,
+            ...(revealPhone ? { phone } : {}),
             phoneMasked: phone ? `${phone.slice(0, 4)}•••${phone.slice(-2)}` : null,
             waHandle: phone ? null : deps.contacts.waHandleOf(contact),
             userId: contact.user_id ?? null,
           }
         : null,
       replyTo,
+      // Rows from before 1.5 do not say how they were linked.
+      replyMatch: replyTo ? row.reply_match || null : null,
+      ...(account === undefined ? {} : { account }),
       buttonPayload: row.button_payload || null,
       receivedAt: Number(row.received_at),
       processedAt: row.processed_at ? Number(row.processed_at) : null,
@@ -99,11 +106,14 @@ function createInbound(ctx, deps) {
   }
 
   /**
-   * Finds the outbound message an inbound one answers.
+   * Finds the outbound message an inbound one answers: the message the
+   * provider names, else the last one sent to the contact on that channel
+   * within the reply window. WhatsApp and Telegram chats belong to one
+   * account, so there the guess stays on the account that got the answer.
    *
    * @param {object} input
    * @param {object|null} contact
-   * @returns {Promise<number|null>}
+   * @returns {Promise<{id: number, match: 'quoted'|'recent'}|null>}
    */
   async function replyTarget(input, contact) {
     if (input.replyProviderId) {
@@ -111,26 +121,68 @@ function createInbound(ctx, deps) {
         .knex(T.messages)
         .where('provider_message_id', String(input.replyProviderId).slice(0, 128))
         .first('id');
-      if (row) return row.id;
+      if (row) return { id: row.id, match: 'quoted' };
     }
     if (input.replyMessageDocumentId) {
       const row = await ctx
         .knex(T.messages)
         .where('document_id', String(input.replyMessageDocumentId).slice(0, 32))
         .first('id');
-      if (row) return row.id;
+      if (row) return { id: row.id, match: 'quoted' };
     }
-    if (!contact || !['sms', 'rcs'].includes(input.channel)) return null;
+    if (!contact) return null;
     const settings = await deps.settings.get();
     const since = input.at - settings.inbound.replyWindowHours * 3_600_000;
-    const row = await ctx
+    const q = ctx
       .knex(T.messages)
       .where({ contact_id: contact.id, channel: input.channel })
       .whereNotNull('sent_at')
       .andWhere('sent_at', '>=', since)
-      .orderBy('sent_at', 'desc')
-      .first('id');
-    return row ? row.id : null;
+      // A webhook may arrive late: do not link to a message sent after it.
+      .andWhere('sent_at', '<=', input.at + CLOCK_SKEW_MS);
+    if (input.account && ['whatsapp', 'telegram'].includes(input.channel)) q.andWhere('account_id', input.account.id);
+    const row = await q.orderBy('sent_at', 'desc').orderBy('id', 'desc').first('id');
+    return row ? { id: row.id, match: 'recent' } : null;
+  }
+
+  /**
+   * DTOs with contact, receiving account and the message each one answers.
+   *
+   * @param {object[]} rows
+   * @param {{revealPhone?: boolean}} [options]
+   * @returns {Promise<object[]>}
+   */
+  async function present(rows, { revealPhone = false } = {}) {
+    const unique = (key) => [...new Set(rows.map((r) => r[key]).filter((v) => v != null))];
+    const contactIds = unique('contact_id');
+    const messageIds = unique('reply_to_message_id');
+    const [contacts, messages, accounts] = await Promise.all([
+      contactIds.length ? ctx.knex(T.contacts).whereIn('id', contactIds) : [],
+      messageIds.length ? ctx.knex(T.messages).whereIn('id', messageIds) : [],
+      deps.accounts.briefByIds(rows.map((r) => r.account_id)),
+    ]);
+    const contactById = new Map(contacts.map((c) => [c.id, c]));
+    const messageById = new Map(messages.map((m) => [m.id, m]));
+    return rows.map((row) => {
+      const message = messageById.get(row.reply_to_message_id);
+      return {
+        ...toDto(row, {
+          contact: contactById.get(row.contact_id) || null,
+          account: accounts.get(row.account_id) || null,
+          replyTo: message?.document_id || null,
+          revealPhone,
+        }),
+        repliedMessage: message
+          ? {
+              id: message.document_id,
+              templateKey: message.template_key || null,
+              text: openContent(message, ctx.encryptionKey).text,
+              status: message.status,
+              createdAt: Number(message.created_at),
+            }
+          : null,
+      };
+    });
   }
 
   /**
@@ -378,7 +430,8 @@ function createInbound(ctx, deps) {
         kind: KINDS.includes(input.kind) ? input.kind : 'other',
         content_sealed: Object.keys(content).length ? seal(content, CONTENT, ctx.encryptionKey) : null,
         button_payload: input.buttonPayload ? String(input.buttonPayload).slice(0, 256) : null,
-        reply_to_message_id: replyTo,
+        reply_to_message_id: replyTo?.id ?? null,
+        reply_match: replyTo?.match ?? null,
         media_status: mediaStatus,
         media_ref_sealed:
           mediaStatus === 'pending'
@@ -403,7 +456,8 @@ function createInbound(ctx, deps) {
         inboundId: saved.document_id,
         contactId: input.contact?.document_id ?? null,
         channel: saved.channel,
-        replyTo: await messageDocId(replyTo),
+        replyTo: await messageDocId(replyTo?.id ?? null),
+        ...(replyTo ? { replyMatch: replyTo.match } : {}),
         kind: saved.kind,
         ...(saved.button_payload ? { buttonPayload: saved.button_payload } : {}),
         ...(mediaStatus !== 'none' ? { media: { status: mediaStatus } } : {}),
@@ -424,23 +478,64 @@ function createInbound(ctx, deps) {
      * One inbound message with decrypted text, masked phone and linked user.
      *
      * @param {string} documentId
+     * @param {{revealPhone?: boolean}} [options]
      * @returns {Promise<object>}
      * @throws {MessageGateError} NOT_FOUND
      */
-    async get(documentId) {
+    async get(documentId, options) {
       const row = await api.getRow(documentId);
       if (!row) throw new MessageGateError('NOT_FOUND');
-      const contact = row.contact_id ? await deps.contacts.getRowById(row.contact_id) : null;
-      return toDto(row, { contact, replyTo: await messageDocId(row.reply_to_message_id) });
+      return (await present([row], options))[0];
+    },
+
+    /**
+     * Inbound messages that answer one outbound message, oldest first.
+     *
+     * @param {number} messageId - Internal message id.
+     * @param {{revealPhone?: boolean, limit?: number}} [options]
+     * @returns {Promise<object[]>} Inbound DTOs.
+     */
+    async repliesTo(messageId, { revealPhone = false, limit = 100 } = {}) {
+      const rows = await ctx
+        .knex(T.inbound)
+        .where('reply_to_message_id', messageId)
+        .orderBy([{ column: 'received_at' }, { column: 'id' }])
+        .limit(limit);
+      return present(rows, { revealPhone });
+    },
+
+    /**
+     * Text of the latest reply per message (exports). Falls back to the
+     * tapped button, the caption or the location name.
+     *
+     * @param {number[]} messageIds
+     * @returns {Promise<Map<number, string>>}
+     */
+    async lastReplies(messageIds) {
+      const map = new Map();
+      for (let i = 0; i < messageIds.length; i += 500) {
+        const rows = await ctx
+          .knex(T.inbound)
+          .whereIn('reply_to_message_id', messageIds.slice(i, i + 500))
+          .orderBy([{ column: 'received_at' }, { column: 'id' }])
+          .select('reply_to_message_id', 'content_sealed', 'button_payload');
+        for (const row of rows) {
+          const content = open(row);
+          const text = content.text || content.buttonTitle || row.button_payload || content.caption;
+          map.set(row.reply_to_message_id, text || content.location?.name || content.filename || '');
+        }
+      }
+      return map;
     },
 
     /**
      * Paginated list, newest first.
      *
-     * @param {{page?: number, pageSize?: number, channel?: string, contactId?: string, kind?: string, processed?: boolean, unread?: boolean, from?: number, to?: number}} [query]
+     * @param {{page?: number, pageSize?: number, channel?: string, contactId?: string, kind?: string, processed?: boolean, unread?: boolean, from?: number, to?: number, phone?: string, country?: string, replyTo?: string}} [query]
+     * @param {{revealPhone?: boolean}} [options]
      * @returns {Promise<{results: object[], pagination: object}>}
      */
-    async list(query = {}) {
+    async list(query = {}, options) {
       const page = Math.max(1, Math.min(Number(query.page) || 1, 2000));
       const pageSize = Math.max(1, Math.min(Number(query.pageSize) || 25, 100));
       const q = ctx.knex(T.inbound);
@@ -455,24 +550,21 @@ function createInbound(ctx, deps) {
         const contact = await deps.contacts.getRow(query.contactId);
         q.where('contact_id', contact ? contact.id : -1);
       }
+      if (query.phone) {
+        const contactId = await deps.contacts.idByPhone(query.phone, query.country || ctx.config.defaultCountry);
+        q.where('contact_id', contactId ?? -1);
+      }
+      if (query.replyTo) {
+        const message = await ctx.knex(T.messages).where('document_id', query.replyTo).first('id');
+        q.where('reply_to_message_id', message ? message.id : -1);
+      }
       const [{ total }] = await q.clone().count({ total: '*' });
       const rows = await q
         .orderBy('id', 'desc')
         .limit(pageSize)
         .offset((page - 1) * pageSize);
-      const contactIds = [...new Set(rows.map((r) => r.contact_id).filter((v) => v != null))];
-      const contacts = contactIds.length ? await ctx.knex(T.contacts).whereIn('id', contactIds) : [];
-      const messageIds = rows.map((r) => r.reply_to_message_id).filter(Boolean);
-      const replies = messageIds.length
-        ? await ctx.knex(T.messages).whereIn('id', messageIds).select('id', 'document_id')
-        : [];
       return {
-        results: rows.map((r) =>
-          toDto(r, {
-            contact: contacts.find((c) => c.id === r.contact_id) || null,
-            replyTo: replies.find((m) => m.id === r.reply_to_message_id)?.document_id || null,
-          })
-        ),
+        results: await present(rows, options),
         pagination: { page, pageSize, total: Number(total), pageCount: Math.ceil(Number(total) / pageSize) },
       };
     },
@@ -664,15 +756,17 @@ function createInbound(ctx, deps) {
             media: includeMedia ? dto.media : undefined,
             status: dto.processedAt ? 'processed' : 'received',
             replyTo: dto.replyTo,
+            replyMatch: dto.replyMatch,
             at: dto.receivedAt,
           };
         }),
         ...outbound.map((m) => {
-          // Outbound content is removed after delivery (privacy by design);
-          // the text is only available while the payload still exists.
+          // The log keeps the sent text (settings `retention.storeText`).
+          // Without it, the text is only known until the message is delivered.
+          const content = openContent(m, ctx.encryptionKey);
           const sealed = m.payload_sealed ? tryOpen(m.payload_sealed, 'message-payload', ctx.encryptionKey) : null;
           const p = sealed?.payload || {};
-          const text = p.text ?? p.caption ?? null;
+          const text = content.text ?? p.text ?? p.caption ?? null;
           return {
             direction: 'outbound',
             id: m.document_id,

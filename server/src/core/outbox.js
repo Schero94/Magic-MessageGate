@@ -27,6 +27,7 @@ const { affected, acquireLease, hit } = require('../store/coordination');
 const { seal, tryOpen, logRef, hashValue } = require('../utils/crypto');
 const { MessageGateError } = require('../utils/errors');
 const { newId, parseJson } = require('./context');
+const { sealContent } = require('./message-content');
 
 const PAYLOAD = 'message-payload';
 const TERMINAL = new Set(['delivered', 'read', 'failed', 'expired', 'discarded']);
@@ -450,6 +451,41 @@ function createOutbox(ctx, deps) {
     return 'uncertain';
   }
 
+  /**
+   * Builds the query for list filters. It returns a function, because
+   * awaiting a knex query runs it.
+   *
+   * @param {object} [query] - See `find`.
+   * @returns {Promise<() => object>} Creates the filtered knex query.
+   */
+  async function whereFor(query = {}) {
+    const conditions = [];
+    const add = (fn) => conditions.push(fn);
+    if (query.status) add((q) => q.where('status', query.status));
+    if (query.channel) add((q) => q.where('channel', query.channel));
+    if (query.templateKey) add((q) => q.where('template_key', query.templateKey));
+    if (query.accountId) add((q) => q.where('account_id', query.accountId));
+    if (query.from) add((q) => q.where('created_at', '>=', Number(query.from)));
+    if (query.to) add((q) => q.where('created_at', '<', Number(query.to)));
+    if (query.phone) {
+      const contactId = await deps.contacts.idByPhone(query.phone, query.country || ctx.config.defaultCountry);
+      add((q) => q.where('contact_id', contactId ?? -1));
+    }
+    if (query.contactId) {
+      const contact = await deps.contacts.getRow(query.contactId);
+      add((q) => q.where('contact_id', contact ? contact.id : -1));
+    }
+    if (query.replied === true || query.replied === false) {
+      const answered = ctx
+        .knex(T.inbound)
+        .select(ctx.knex.raw('1'))
+        .where('reply_to_message_id', ctx.knex.ref(`${T.messages}.id`));
+      // "No reply yet" only makes sense for messages that went out.
+      add((q) => (query.replied ? q.whereExists(answered) : q.whereNotNull('sent_at').whereNotExists(answered)));
+    }
+    return () => conditions.reduce((q, fn) => fn(q), ctx.knex(T.messages));
+  }
+
   const api = {
     toDto,
     TERMINAL,
@@ -481,6 +517,7 @@ function createOutbox(ctx, deps) {
           PAYLOAD,
           ctx.encryptionKey
         ),
+        content_sealed: sealContent(input.content, ctx.encryptionKey),
         attempts: 0,
         max_attempts: input.maxAttempts ?? ctx.config.retry.delaysMs.length + 1,
         next_attempt_at: now,
@@ -707,34 +744,52 @@ function createOutbox(ctx, deps) {
     },
 
     /**
-     * Paginated, filtered list.
+     * Rows of one page that match the filters, newest first.
      *
-     * @param {{page?: number, pageSize?: number, status?: string, channel?: string, templateKey?: string, accountId?: number, from?: number, to?: number}} query
-     * @returns {Promise<{results: object[], pagination: object}>}
+     * @param {{page?: number, pageSize?: number, status?: string, channel?: string, templateKey?: string, accountId?: number, contactId?: string, phone?: string, replied?: boolean, from?: number, to?: number}} [query]
+     * @returns {Promise<{rows: object[], pagination: object}>}
      */
-    async list(query = {}) {
+    async find(query = {}) {
       const page = Math.max(1, Math.min(Number(query.page) || 1, 2000));
       const pageSize = Math.max(1, Math.min(Number(query.pageSize) || 25, 100));
-      const q = ctx.knex(T.messages);
-      if (query.status) q.where('status', query.status);
-      if (query.channel) q.where('channel', query.channel);
-      if (query.templateKey) q.where('template_key', query.templateKey);
-      if (query.accountId) q.where('account_id', query.accountId);
-      if (query.from) q.where('created_at', '>=', Number(query.from));
-      if (query.to) q.where('created_at', '<', Number(query.to));
-      if (query.phone) {
-        const contactId = await deps.contacts.idByPhone(query.phone, query.country || ctx.config.defaultCountry);
-        q.where('contact_id', contactId ?? -1);
-      }
+      const q = (await whereFor(query))();
       const [{ total }] = await q.clone().count({ total: '*' });
       const rows = await q
         .orderBy('id', 'desc')
         .limit(pageSize)
         .offset((page - 1) * pageSize);
+      return {
+        rows,
+        pagination: { page, pageSize, total: Number(total), pageCount: Math.ceil(Number(total) / pageSize) },
+      };
+    },
+
+    /**
+     * The newest matching rows without paging (exports).
+     *
+     * @param {object} query - Filters of `find`.
+     * @param {number} limit
+     * @returns {Promise<{rows: object[], total: number}>}
+     */
+    async findAll(query, limit) {
+      const q = (await whereFor(query))();
+      const [{ total }] = await q.clone().count({ total: '*' });
+      return { rows: await q.orderBy('id', 'desc').limit(limit), total: Number(total) };
+    },
+
+    /**
+     * Paginated, filtered list with masked recipients (no text, no replies;
+     * see `core/message-log.js` for those).
+     *
+     * @param {object} [query] - See `find`.
+     * @returns {Promise<{results: object[], pagination: object}>}
+     */
+    async list(query) {
+      const { rows, pagination } = await api.find(query);
       const recipients = await deps.contacts.recipientsByIds(rows.map((r) => r.contact_id));
       return {
         results: rows.map((r) => ({ ...toDto(r), recipient: recipients.get(r.contact_id) || null })),
-        pagination: { page, pageSize, total: Number(total), pageCount: Math.ceil(Number(total) / pageSize) },
+        pagination,
       };
     },
 
@@ -796,7 +851,7 @@ function createOutbox(ctx, deps) {
         await ctx
           .knex(T.messages)
           .where({ id: row.id, status: row.status, phase: row.phase })
-          .update({ status: 'discarded', phase: 'done', payload_sealed: null, updated_at: now })
+          .update({ status: 'discarded', phase: 'done', payload_sealed: null, content_sealed: null, updated_at: now })
       );
       if (!ok) throw new MessageGateError('STATE_CHANGED');
       await event(row.id, 'discarded', null, now);

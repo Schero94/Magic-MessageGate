@@ -82,8 +82,9 @@ const settingsSchema = z
     inbound: z
       .object({
         retentionDays: z.number().int().min(1).max(3650),
-        // SMS has no reply context: an SMS/RCS answer within this window is
-        // linked to the last outbound message to the contact.
+        // Many answers name no message (SMS has no reply context, WhatsApp and
+        // Telegram users rarely quote). Within this window they are linked to
+        // the last message sent to the contact on that channel.
         replyWindowHours: z.number().int().min(1).max(720),
       })
       .strict(),
@@ -114,6 +115,9 @@ const settingsSchema = z
         // Meta retries webhooks for up to 7 days, so receipts (dedupe keys)
         // must live at least that long.
         receiptDays: z.number().int().min(MIN_RECEIPT_DAYS).max(90),
+        // Keep the sent text (encrypted) with the message for the log.
+        // One-time codes are never kept.
+        storeText: z.boolean(),
       })
       .strict(),
   })
@@ -140,7 +144,7 @@ const DEFAULTS = Object.freeze({
   inbound: { retentionDays: 90, replyWindowHours: 72 },
   inboundMedia: { storage: 'media-library', maxMb: 25, allowedTypes: [...DEFAULT_INBOUND_TYPES] },
   outgoingWebhook: { enabled: false, url: null, events: ['message.received', 'message.status'] },
-  retention: { messageDays: 90, receiptDays: 7 },
+  retention: { messageDays: 90, receiptDays: 7, storeText: true },
 });
 
 const CACHE_MS = 3_000;

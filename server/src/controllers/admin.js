@@ -85,6 +85,11 @@ function listQuery(query = {}) {
         .transform((v) => v.replace(/^ (?=\d)/, '+'))
         .optional(),
       search: z.string().max(60).optional(),
+      contactId: id.optional(),
+      replied: z
+        .enum(['true', 'false'])
+        .transform((v) => v === 'true')
+        .optional(),
     })
     .strip();
   const parsed = schema.safeParse(query);
@@ -93,8 +98,38 @@ function listQuery(query = {}) {
   return parsed.data;
 }
 
+/**
+ * Whether the admin holds a MessageGate permission beyond the route's own.
+ *
+ * @param {object} ctx
+ * @param {string} action
+ * @returns {boolean}
+ */
+const can = (ctx, action) => Boolean(ctx.state?.userAbility?.can(actionId(action)));
+
+/**
+ * Full phone numbers are for admins who may read contacts; everyone else
+ * gets masked ones.
+ *
+ * @param {object} ctx
+ * @returns {{revealPhone: boolean}}
+ */
+const phones = (ctx) => ({ revealPhone: can(ctx, 'contacts.read') });
+
 module.exports = ({ strapi }) => {
   const core = () => coreFor(strapi);
+
+  /**
+   * List filters plus the default country for numbers in national format.
+   *
+   * @param {object} ctx
+   * @returns {Promise<object>}
+   */
+  const filters = async (ctx) => {
+    const query = listQuery(ctx.query);
+    return query.phone ? { ...query, country: (await core().settings.get()).defaultCountry } : query;
+  };
+
   const write = (fn) => async (ctx) => {
     if (!(await writeLimit(strapi, ctx))) return;
     await handle(ctx, () => fn(ctx), strapi);
@@ -138,7 +173,7 @@ module.exports = ({ strapi }) => {
     syncTemplates: write((ctx) => core().templates.syncFromMeta(paramId(ctx))),
 
     // Templates
-    listTemplates: read((ctx) => {
+    listTemplates: read(async (ctx) => {
       const q = z
         .object({
           channel: channel.optional(),
@@ -147,12 +182,13 @@ module.exports = ({ strapi }) => {
         })
         .strip()
         .parse(ctx.query || {});
-      return core().templates.list(q);
+      return core().templates.list(q, await core().analytics.templateUsage());
     }),
     getTemplate: read(async (ctx) => {
       const row = await core().templates.getRow(paramId(ctx));
       if (!row) throw new MessageGateError('NOT_FOUND');
-      return core().templates.toDto(row);
+      // The address for the code sample in the editor; without `server.url` only its path is known.
+      return { ...core().templates.toDto(row), sendUrl: `${core().ctx.apiBase}/messages` };
     }),
     createTemplate: write((ctx) => core().templates.create(ctx.request.body || {})),
     updateTemplate: write((ctx) => core().templates.update(paramId(ctx), ctx.request.body || {})),
@@ -172,13 +208,19 @@ module.exports = ({ strapi }) => {
     }),
 
     // Messages
-    listMessages: read((ctx) => core().outbox.list(listQuery(ctx.query))),
-    getMessage: read((ctx) => core().outbox.detail(paramId(ctx))),
+    listMessages: read(async (ctx) => core().messageLog.list(await filters(ctx), phones(ctx))),
+    // Reply texts belong to the inbox permission; without it only their number is returned.
+    getMessage: read((ctx) =>
+      core().messageLog.get(paramId(ctx), { ...phones(ctx), withReplies: can(ctx, 'inbound.read') })
+    ),
+    exportMessages: read(async (ctx) =>
+      core().messageLog.export(await filters(ctx), { ...phones(ctx), withReplies: can(ctx, 'inbound.read') })
+    ),
     sendMessage: write((ctx) => core().sender.send(ctx.request.body || {}, { source: 'admin' })),
     previewMessage: read((ctx) => core().sender.preview(ctx.request.body || {})),
 
     // Inbox
-    listInbound: read((ctx) => {
+    listInbound: read(async (ctx) => {
       const q = z
         .object({
           page: z.coerce.number().int().min(1).max(2000).optional(),
@@ -188,17 +230,24 @@ module.exports = ({ strapi }) => {
           contactId: id.optional(),
           processed: z.enum(['true', 'false']).optional(),
           unread: z.enum(['true']).optional(),
+          replyTo: id.optional(),
         })
         .strip()
         .parse(ctx.query || {});
-      return core().inbound.list({
-        ...q,
-        processed: q.processed === undefined ? undefined : q.processed === 'true',
-        unread: q.unread === 'true',
-      });
+      const { phone, country } = await filters(ctx);
+      return core().inbound.list(
+        {
+          ...q,
+          phone,
+          country,
+          processed: q.processed === undefined ? undefined : q.processed === 'true',
+          unread: q.unread === 'true',
+        },
+        phones(ctx)
+      );
     }),
     inboundUnread: read(async () => ({ unread: await core().inbound.unreadCount() })),
-    getInbound: read((ctx) => core().inbound.get(paramId(ctx))),
+    getInbound: read((ctx) => core().inbound.get(paramId(ctx), phones(ctx))),
     inboundProcessed: write((ctx) => core().inbound.markProcessed(paramId(ctx))),
     inboundMedia: async (ctx) =>
       handle(
@@ -225,7 +274,9 @@ module.exports = ({ strapi }) => {
       const lastInbound = Number(contact.last_inbound_at || 0);
       return {
         ...history,
-        contact: await core().contacts.dto(contact),
+        contact: phones(ctx).revealPhone
+          ? await core().contacts.dto(contact)
+          : { ...(await core().contacts.dto(contact)), phone: undefined },
         whatsappWindowOpen:
           contact.last_inbound_channel === 'whatsapp' && core().ctx.now() - lastInbound < 24 * 3_600_000,
         windowClosesAt:
@@ -297,7 +348,7 @@ module.exports = ({ strapi }) => {
       const remote = body.remote !== false;
       // Remote and HLR lookups are paid and spend the shared monthly budget,
       // so they need the manage permission; read-only admins get the free check.
-      if ((remote || body.hlr) && !ctx.state?.userAbility?.can(actionId('contacts.manage'))) {
+      if ((remote || body.hlr) && !can(ctx, 'contacts.manage')) {
         throw new MessageGateError('FORBIDDEN');
       }
       return core().lookup.check(body.phone, { remote, hlr: body.hlr === true, rcs: true });

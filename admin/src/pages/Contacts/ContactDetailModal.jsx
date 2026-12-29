@@ -19,6 +19,7 @@ import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
 import { NumberCheck, RcsBadge } from './NumberCheck';
 import { exportFileName } from '../../utils/contacts.mjs';
+import { downloadText } from '../../utils/download';
 
 /**
  * Small heading inside the modal.
@@ -94,15 +95,7 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
   const exportData = async () => {
     try {
       const data = await act(() => api.get(`/contacts/${id}/export`));
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = exportFileName(c);
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadText(JSON.stringify(data, null, 2), exportFileName(c), 'application/json');
     } catch {
       // notified
     }
@@ -307,11 +300,11 @@ export const ContactDetailModal = ({ id, onClose, onChanged }) => {
           </Modal.Close>
           {c ? (
             <Flex gap={2} wrap="wrap" justifyContent="flex-end">
-              {rbac.messages.read && c.phone ? (
+              {rbac.messages.read ? (
                 <Button
                   variant="tertiary"
                   startIcon={<Message />}
-                  onClick={() => navigate(`/plugins/${PLUGIN_ID}?phone=${encodeURIComponent(c.phone)}&range=all`)}
+                  onClick={() => navigate(`/plugins/${PLUGIN_ID}?contactId=${encodeURIComponent(c.id)}&range=all`)}
                 >
                   {t('contact.messages', 'Messages')}
                 </Button>

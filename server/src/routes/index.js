@@ -12,17 +12,17 @@ const { actionId } = require('../permissions');
  * @param {string} method
  * @param {string} path
  * @param {string} handler
- * @param {string} action
+ * @param {...string} actions - All of them are required.
  * @returns {object}
  */
-const admin = (method, path, handler, action) => ({
+const admin = (method, path, handler, ...actions) => ({
   method,
   path,
   handler: `admin.${handler}`,
   config: {
     policies: [
       'admin::isAuthenticatedAdmin',
-      { name: 'admin::hasPermissions', config: { actions: [actionId(action)] } },
+      { name: 'admin::hasPermissions', config: { actions: actions.map(actionId) } },
     ],
   },
 });
@@ -51,6 +51,7 @@ module.exports = {
       admin('POST', '/templates/:id/submit', 'submitTemplate', 'templates.submit'),
 
       admin('GET', '/messages', 'listMessages', 'messages.read'),
+      admin('GET', '/messages/export', 'exportMessages', 'messages.read', 'contacts.export'),
       admin('GET', '/messages/:id', 'getMessage', 'messages.read'),
       admin('POST', '/messages', 'sendMessage', 'messages.send'),
       admin('POST', '/messages/preview', 'previewMessage', 'messages.send'),
@@ -88,6 +89,9 @@ module.exports = {
     routes: [
       { method: 'POST', path: '/messages', handler: 'content-api.send', config: { policies: [] } },
       { method: 'GET', path: '/messages/:id', handler: 'content-api.status', config: { policies: [] } },
+      // Message log with numbers and texts: separate controller = separate token permissions.
+      { method: 'GET', path: '/messages', handler: 'log-api.list', config: { policies: [] } },
+      { method: 'GET', path: '/messages/:id/replies', handler: 'log-api.replies', config: { policies: [] } },
       { method: 'POST', path: '/consent', handler: 'content-api.consent', config: { policies: [] } },
       { method: 'POST', path: '/telegram-link', handler: 'content-api.telegramLink', config: { policies: [] } },
       { method: 'POST', path: '/lookup', handler: 'content-api.lookup', config: { policies: [] } },
