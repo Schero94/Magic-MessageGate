@@ -32,6 +32,21 @@ module.exports = ({ strapi }) => {
     return handle(ctx, () => fn(c), strapi);
   };
 
+  /**
+   * Handing a template in is a permission of its own, also as part of `define`.
+   *
+   * @param {object} ctx
+   * @returns {Promise<void>}
+   * @throws {MessageGateError} FORBIDDEN
+   */
+  async function checkSubmit(ctx) {
+    try {
+      await strapi.auth.verify(ctx.state.auth, { scope: ['plugin::magic-messagegate.template-api.submit'] });
+    } catch {
+      throw new MessageGateError('FORBIDDEN', 'The API token may not submit templates', { field: 'submit' });
+    }
+  }
+
   return {
     /** GET /api/magic-messagegate/templates */
     list: (ctx) =>
@@ -59,7 +74,9 @@ module.exports = ({ strapi }) => {
     define: (ctx) =>
       run(ctx, async (c) => {
         const { key, language } = ctx.params || {};
-        const result = await c.asCode.defineTemplate({ ...bodyOf(ctx), key, language });
+        const body = bodyOf(ctx);
+        if (body.submit) await checkSubmit(ctx);
+        const result = await c.asCode.defineTemplate({ ...body, key, language });
         if (result.change === 'created') ctx.status = 201;
         return result;
       }),

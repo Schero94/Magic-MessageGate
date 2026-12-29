@@ -193,6 +193,96 @@ test('templates and accounts: two processes start at once and do the work only o
   assert.equal((await a.knex('mg_claims').where('claim_key', 'like', 'define:%')).length, 0);
 });
 
+test('templates: a save that is interrupted leaves nothing behind', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const failOn = (method, nth) => {
+    const real = core.templates[method];
+    let calls = 0;
+    core.templates[method] = (...args) => {
+      calls += 1;
+      if (calls === nth) throw new Error('connection terminated');
+      return real(...args);
+    };
+    return () => {
+      core.templates[method] = real;
+    };
+  };
+  const texts = async () => (await core.templates.list()).map((t) => t.content.body || t.content.text);
+
+  let restore = failOn('create', 3);
+  await assert.rejects(core.asCode.defineTemplate(reminder({ overwrite: false })), /terminated/);
+  restore();
+  assert.deepEqual([await texts(), await core.compositions.list()], [[], []]);
+  const created = await core.asCode.defineTemplate(reminder({ overwrite: false }));
+  assert.equal(created.change, 'created');
+  assert.equal(Object.values(created.template.templates).filter(Boolean).length, 4);
+
+  const next = reminder({ message: { text: 'Neu: {{name}}, {{time}}' } });
+  restore = failOn('update', 3);
+  await assert.rejects(core.asCode.defineTemplate(next), /terminated/);
+  restore();
+  assert.ok((await texts()).every((text) => text.startsWith('Hallo')));
+  assert.equal((await core.asCode.defineTemplate(next)).change, 'updated');
+  assert.ok((await texts()).every((text) => text.startsWith('Neu')));
+});
+
+test('templates: an admin who saves at the same moment does not stop the start', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const { template } = await core.asCode.defineTemplate(reminder());
+  const update = core.compositions.update;
+  core.compositions.update = async (...args) => {
+    core.compositions.update = update;
+    await update(template.id, { name: 'By an admin' });
+    return update(...args);
+  };
+  const result = await core.asCode.defineTemplate(reminder({ category: 'MARKETING' }));
+  assert.deepEqual(
+    [result.change, result.template.category, result.template.name],
+    ['updated', 'MARKETING', 'Terminerinnerung']
+  );
+});
+
+test('templates: a channel that was switched off stays off until the message is switched on again', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const { template } = await core.asCode.defineTemplate(reminder());
+  await core.templates.update(template.templates.sms.id, { isActive: false });
+  const active = async (extra) => {
+    const { template: now } = await core.asCode.defineTemplate(reminder(extra));
+    return Object.values(now.templates).map((t) => t.isActive);
+  };
+  assert.deepEqual(await active({ name: 'Other name' }), [true, true, true, false]);
+  assert.deepEqual(await active({ isActive: false }), [false, false, false, false]);
+  assert.deepEqual(await active({ isActive: true }), [true, true, true, true]);
+});
+
+test('templates: a list of accounts or channels with a typo is refused', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  await assert.rejects(core.asCode.defineTemplate(reminder({ submit: ['doesnotexist'] })), {
+    code: 'INVALID_REQUEST',
+    details: { field: 'submit' },
+  });
+  await assert.rejects(core.asCode.defineTemplate(reminder({ replace: ['smss'] })), {
+    code: 'CONFIG_INVALID',
+    details: { field: 'replace' },
+  });
+  assert.equal((await core.compositions.list()).length, 0);
+});
+
+test('templates: handing in an approved template again changes nothing', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const account = await twilioAccount(core);
+  const { template } = await core.asCode.defineTemplate(reminder({ submit: true }));
+  const { id } = template.templates.whatsapp;
+  assert.deepEqual((await core.asCode.submit(id, account.id)).submissions, [], 'still in review');
+  decide('approved');
+  await core.syncTemplates(account.id);
+  const again = await core.asCode.submit(id, account.id);
+  assert.deepEqual(
+    [again.submissions, again.template.approvalStatus, fake.count('twilio.review')],
+    [[], 'APPROVED', 1]
+  );
+});
+
 test('a process that died during its start holds up the next one only until its lease ends', async () => {
   const core = await makeCore({ providers: fake.providers });
   await core.knex('mg_claims').insert({
@@ -240,9 +330,124 @@ test('accounts: found by name, tested when new or changed, secrets are never ret
   assert.deepEqual([later.change, later.test.ok], ['unchanged', true]);
   assert.equal((await core.asCode.defineAccount({ ...bot, name: 'Third bot', test: false })).test, null);
 
+  // Limits from unset variables and another spelling of the bot's name are no change.
+  const limited = { ...bot, name: 'Third bot', limits: { perSecond: undefined, perDay: 100 }, test: false };
+  await core.asCode.defineAccount(limited);
+  const spelled = { ...CREDS.telegram, botUsername: 'Synthetic_Test_Bot' };
+  assert.equal((await core.asCode.defineAccount(limited)).change, 'unchanged');
+  await core.asCode.defineAccount({ ...bot, name: 'Second bot', config: spelled });
+  assert.equal((await core.asCode.defineAccount({ ...bot, name: 'Second bot', config: spelled })).change, 'unchanged');
+
   await assert.rejects(core.asCode.defineAccount({ ...bot, name: 'X', config: {} }), { code: 'CONFIG_INVALID' });
   await assert.rejects(core.asCode.defineAccount({ ...bot, tokn: 1 }), { code: 'CONFIG_INVALID' });
   await assert.rejects(core.asCode.defineAccount(), { code: 'CONFIG_INVALID' });
+});
+
+test('accounts: a webhook that is missing is registered at a later start', async () => {
+  const bot = { channel: 'telegram', provider: 'telegram', name: 'Bot', config: CREDS.telegram };
+  const hooks = () => fake.count('telegram.setWebhook');
+
+  // Telegram refuses it once.
+  const core = await makeCore({ providers: fake.providers });
+  const logs = [];
+  core.ctx.log.warn = (message) => logs.push(message);
+  fake.queue('telegram.setWebhook', { status: 429, json: { ok: false, error_code: 429, description: 'Too Many' } });
+  assert.equal((await core.asCode.defineAccount(bot)).test.info.webhook, 'failed');
+  assert.match(logs.join(), /webhook of an account \(telegram\) was not registered/);
+  assert.equal((await core.asCode.defineAccount(bot)).test.info.webhook, 'registered');
+  assert.equal((await core.asCode.defineAccount(bot)).test, null);
+  assert.equal(hooks(), 2);
+
+  // The process ends after it stored a new token and before the test.
+  const next = { ...bot, config: { botToken: '987654321:AAsyntheticTokenValue_0987654321xyz' } };
+  const { testConnection } = core.accounts;
+  core.accounts.testConnection = async () => {
+    throw new Error('process ended');
+  };
+  await assert.rejects(core.asCode.defineAccount(next), /process ended/);
+  core.accounts.testConnection = testConnection;
+  const [account] = await core.accounts.list();
+  assert.deepEqual([account.health.status, account.receivesPolls], ['unknown', false]);
+  assert.equal((await core.asCode.defineAccount(next)).test.info.webhook, 'registered');
+
+  // The public address is only set after the first start.
+  fake.reset();
+  const knex = sqliteKnex();
+  const early = await makeCore({ knex, providers: fake.providers, config: { publicUrl: undefined } });
+  await early.asCode.defineAccount(bot);
+  assert.equal(hooks(), 0);
+  const later = await makeCore({ knex, providers: fake.providers });
+  await later.asCode.defineAccount(bot);
+  assert.equal((await later.asCode.defineAccount(bot)).test, null);
+  assert.equal(hooks(), 1);
+});
+
+test('accounts: seven.io and WhatsApp at Twilio get a missing webhook too, removed hooks stay removed', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const seven = { channel: 'sms', provider: 'seven', name: 'SMS', config: CREDS.seven };
+  const { account } = await core.asCode.defineAccount(seven);
+  assert.equal((await core.asCode.defineAccount(seven)).test, null);
+  await core.accounts.removeWebhook(account.id);
+  assert.equal((await core.asCode.defineAccount(seven)).test, null, 'an admin removed them on purpose');
+
+  fake.twilioSenders.push({
+    sid: `XE${'1'.repeat(32)}`,
+    sender_id: `whatsapp:${NUMBER}`,
+    status: 'ONLINE',
+    webhook: {},
+  });
+  fake.queue('twilio.senderUpdate', { status: 500, json: {} });
+  const whatsapp = { channel: 'whatsapp', provider: 'twilio', name: 'WA', config: { ...LOGIN, from: NUMBER } };
+  assert.equal((await core.asCode.defineAccount(whatsapp)).test.info.sender.webhook, 'none');
+  assert.equal((await core.asCode.defineAccount(whatsapp)).test.info.sender.webhook, 'ours');
+  assert.equal((await core.asCode.defineAccount(whatsapp)).test, null);
+});
+
+test('accounts: a change leaves all other fields alone', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const { id } = await core.accounts.create({
+    channel: 'telegram',
+    provider: 'telegram',
+    name: 'Bot',
+    config: CREDS.telegram,
+    limits: { perSecond: 20 },
+  });
+  await core.accounts.update(id, { isActive: false, isDefault: true, priority: 7 });
+  const renamed = await core.accounts.update(id, { name: 'Other' });
+  assert.deepEqual(
+    [renamed.isActive, renamed.isDefault, renamed.priority, renamed.limits],
+    [false, true, 7, { perSecond: 20 }]
+  );
+});
+
+test('accounts: code can switch the sender, remove an optional value and is told about two defaults', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const logs = [];
+  core.ctx.log.warn = (message) => logs.push(message);
+  const service = `MG${'c'.repeat(32)}`;
+  const sms = (config, extra) => ({
+    channel: 'sms',
+    provider: 'twilio',
+    name: 'SMS',
+    config: { ...LOGIN, ...config },
+    test: false,
+    ...extra,
+  });
+  const key = { apiKeySid: `SK${'1'.repeat(32)}`, apiKeySecret: 'synthetic-secret' };
+  await core.asCode.defineAccount(sms({ messagingServiceSid: service, ...key }));
+  let { account } = await core.asCode.defineAccount(sms({ from: NUMBER, apiKeySid: null, apiKeySecret: null }));
+  assert.deepEqual(account.config, { accountSid: LOGIN.accountSid, from: NUMBER });
+  assert.equal(account.secretsSet.apiKeySecret, undefined);
+  ({ account } = await core.asCode.defineAccount(sms({ messagingServiceSid: service })));
+  assert.deepEqual([account.config.from, account.config.messagingServiceSid], [undefined, service]);
+  ({ account } = await core.asCode.defineAccount(sms({ from: NUMBER, messagingServiceSid: service })));
+  assert.deepEqual([account.config.from, account.config.messagingServiceSid], [NUMBER, service]);
+  await assert.rejects(core.asCode.defineAccount(sms({ authToken: null })), { code: 'CONFIG_INVALID' });
+
+  assert.deepEqual(logs, []);
+  for (const name of ['SMS', 'Other'])
+    await core.asCode.defineAccount(sms({ from: NUMBER }, { name, isDefault: true }));
+  assert.match(logs.join(), /two sms accounts the default/);
 });
 
 test('accounts: a login shared between channels follows the first account', async () => {
@@ -292,6 +497,41 @@ test('settings: only the named ones change, with the checks of the admin', async
   ]);
   const { value } = await a.settings.getWithRevision();
   assert.deepEqual([value.defaultCountry, value.retention.messageDays], ['AT', 30]);
+});
+
+test('settings: unchanged in every spelling, and one unknown value costs none of the others', async () => {
+  const core = await makeCore({ providers: fake.providers });
+  const patch = {
+    defaultCountry: 'AT',
+    optOutKeywords: ['STOP', ' ENDE'],
+    routing: { rules: [{ id: 'at', name: 'AT', countries: ['AT'], chain: ['whatsapp', 'sms'] }] },
+    retention: { messageDays: 3650 },
+  };
+  for (let i = 0; i < 3; i += 1) await core.asCode.updateSettings(patch);
+  assert.equal((await core.settings.getWithRevision()).revision, 1);
+
+  // Written by a newer version, then this one is installed again.
+  const row = await core.knex('mg_meta').where('meta_key', 'settings').first();
+  const stored = JSON.parse(row.meta_value);
+  const newer = {
+    ...stored,
+    newGroup: { a: 1 },
+    lookup: { ...stored.lookup, cacheDays: 9999, monthlyBudget: 7, newField: true },
+  };
+  await core
+    .knex('mg_meta')
+    .where('meta_key', 'settings')
+    .update({ meta_value: JSON.stringify(newer) });
+  const saved = await core.asCode.updateSettings({ requireConsent: false });
+  assert.deepEqual(
+    [saved.defaultCountry, saved.requireConsent, saved.retention.messageDays, saved.routing.rules.length],
+    ['AT', false, 3650, 1]
+  );
+  assert.deepEqual([saved.lookup.monthlyBudget, saved.lookup.cacheDays], [7, 30]);
+
+  await assert.rejects(core.asCode.updateSettings({ routing: { chain: [] } }), {
+    details: { field: 'routing.chain', path: 'routing.chain' },
+  });
 });
 
 test('services: everything the admin can do is there for code', async () => {
@@ -364,7 +604,7 @@ test('services: everything the admin can do is there for code', async () => {
 });
 
 test('Content API: templates are described, listed and handed in with an API token', async () => {
-  const strapi = await fakeStrapi({ providers: fake.providers, rateLimits: { templatesPerMinute: 8 } });
+  const strapi = await fakeStrapi({ providers: fake.providers, rateLimits: { templatesPerMinute: 9 } });
   await addAccount(strapi.core, 'meta');
   const api = plugin.controllers['template-api']({ strapi });
   const call = async (handler, input) => {
@@ -382,6 +622,17 @@ test('Content API: templates are described, listed and handed in with an API tok
   assert.deepEqual([ctx.status, ctx.body.data.change], [200, 'unchanged']);
   ctx = await call('define', { method: 'PUT', params: { ...params, key: 'Not valid' }, body });
   assert.deepEqual([ctx.status, ctx.body.error.details.code], [400, 'CONFIG_INVALID']);
+
+  // Handing in is a permission of its own.
+  const strategy = {
+    name: 'content-api-token',
+    verify: (_auth, { scope }) => {
+      if (scope.some((name) => name.endsWith('template-api.submit'))) throw new Error('Forbidden');
+    },
+  };
+  const state = { auth: { strategy, credentials: { id: 7 } } };
+  ctx = await call('define', { method: 'PUT', params, body: { ...body, submit: true }, state });
+  assert.deepEqual([ctx.status, ctx.body.error.details.field, fake.count('meta.submit')], [403, 'submit', 0]);
 
   ctx = await call('list', { query: { channel: 'whatsapp' } });
   const [{ id }] = ctx.body.data;

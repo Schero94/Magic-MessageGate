@@ -502,8 +502,8 @@ function createTemplates(ctx, deps) {
      * @param {string} documentId
      * @returns {Promise<object|null>}
      */
-    async getRow(documentId) {
-      return (await ctx.knex(T.templates).where('document_id', String(documentId).slice(0, 32)).first()) || null;
+    async getRow(documentId, db = ctx.knex) {
+      return (await db(T.templates).where('document_id', String(documentId).slice(0, 32)).first()) || null;
     },
 
     /**
@@ -556,10 +556,11 @@ function createTemplates(ctx, deps) {
 
     /**
      * @param {object} input
-     * @param {{compositionId?: string}} [options] - The cross-channel message this template is compiled from.
+     * @param {{compositionId?: string, db?: import('knex').Knex}} [options] - The cross-channel message this
+     *   template is compiled from, and the transaction it is saved in.
      * @returns {Promise<object>} DTO
      */
-    async create(input, { compositionId } = {}) {
+    async create(input, { compositionId, db = ctx.knex } = {}) {
       const parsed = templateSchema.safeParse(input);
       if (!parsed.success) {
         throw new MessageGateError('CONFIG_INVALID', undefined, {
@@ -588,13 +589,13 @@ function createTemplates(ctx, deps) {
         updated_at: now,
       };
       try {
-        await ctx.knex(T.templates).insert(row);
+        await db(T.templates).insert(row);
       } catch {
         throw new MessageGateError('CONFIG_INVALID', 'A template with this key, channel and language exists', {
           field: 'key',
         });
       }
-      return toDto(await api.getRow(row.document_id));
+      return toDto(await api.getRow(row.document_id, db));
     },
 
     /**
@@ -606,11 +607,12 @@ function createTemplates(ctx, deps) {
      *
      * @param {string} documentId
      * @param {object} patch
-     * @param {{compositionId?: string}} [options] - Set by the cross-channel message itself.
+     * @param {{compositionId?: string, db?: import('knex').Knex}} [options] - Set by the cross-channel message
+     *   itself, with the transaction it is saved in.
      * @returns {Promise<object>}
      */
-    async update(documentId, patch, { compositionId } = {}) {
-      const row = await api.getRow(documentId);
+    async update(documentId, patch, { compositionId, db = ctx.knex } = {}) {
+      const row = await api.getRow(documentId, db);
       if (!row) throw new MessageGateError('NOT_FOUND');
       const current = toDto(row);
       const merged = {
@@ -668,8 +670,7 @@ function createTemplates(ctx, deps) {
         contentChanged &&
         (JSON.stringify(reviewed(content)) !== JSON.stringify(reviewed(current.content)) ||
           parsed.data.category !== current.category);
-      await ctx
-        .knex(T.templates)
+      await db(T.templates)
         .where('id', row.id)
         .update({
           name: parsed.data.name,
@@ -689,7 +690,7 @@ function createTemplates(ctx, deps) {
           composition_id: compositionId ?? (contentChanged ? null : row.composition_id),
           updated_at: ctx.now(),
         });
-      return toDto(await api.getRow(documentId));
+      return toDto(await api.getRow(documentId, db));
     },
 
     /**

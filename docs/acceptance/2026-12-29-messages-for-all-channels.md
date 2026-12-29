@@ -64,6 +64,20 @@ Strapi 5.68.0, SQLite, sandbox mode, a new database, and an app that describes t
 - Content API: no token and a token that only sends got `403`; a token with the template permissions listed, created (`201`), repeated (`200`, `unchanged`) and submitted templates, and could not send. A mistake in the input answered `400` with the field.
 - PostgreSQL: six processes that start at the same moment create each account and template once and register the webhook once (`tests/pg/as-code-pg.test.js`).
 
+An independent review of this part found eleven points, each now fixed and covered in `tests/as-code.test.js`:
+
+- A save that was interrupted could leave the channels with different texts, and no later start repaired it. A message and its channel templates are now saved in one transaction.
+- Optional lists of a routing rule, spaces in a keyword, unset limits or another spelling of a bot's name counted as a change at every start.
+- An account stayed without its webhook when Telegram refused it once, when the public address was set later, or when the process ended between saving a token and testing it.
+- One stored value that this version doesn't know reset all settings.
+- Code could not switch a Twilio sender or remove an optional value, and nothing reported two default accounts on one channel.
+- `PUT /templates/…` with `submit` didn't ask for the permission to submit.
+- Submitting an approved template again at Twilio started a new review.
+- A lease renewal that was still running could take the lease again after its release.
+- A channel an admin had switched off came back with the next change in the code.
+- A typo in `submit` or `replace` was ignored, and errors in settings named no `field`.
+- While writing the tests: a change of one account field reset active state, default, priority and limits (also in 1.6.0).
+
 ## Not done
 
 - Live providers. Requests and webhooks are checked against the published specifications (see [contract tests](../contract-tests.md)), but no real phone received these messages.

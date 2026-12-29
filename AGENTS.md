@@ -251,11 +251,12 @@ module.exports = {
 ```
 
 - **What identifies a thing.** A template: `key` and `language`. An account: `channel`, `provider` and `name`, so another name connects another account. Nothing is ever deleted because the code no longer names it.
-- **Code wins for what it names.** A field in the call replaces what an admin changed at the next start; a field you leave out stays as it is. `overwrite: false` on a template creates it once and then leaves it to the admins. `undefined` in an account's `config` keeps the stored value, so a missing environment variable never deletes a secret.
+- **Code wins for what it names.** A field in the call replaces what an admin changed at the next start; a field you leave out stays as it is, and a channel an admin switched off stays off. `overwrite: false` on a template creates it once and then leaves it to the admins.
+- **Account `config`.** `undefined` keeps the stored value, so a missing environment variable never deletes a secret. `null` removes an optional value. For Twilio, `from` and `messagingServiceSid` are alternatives: naming one replaces the other. `limits` is replaced as a whole. Give only one account per channel `isDefault: true`.
 - **`message`** has the fields described under "Messages for all channels". For something only one channel offers, use `templates.create` with that channel.
-- **`submit`** is `true` or a list of account ids. It hands the template in at each provider that doesn't have it yet, and creates RCS cards at Twilio. A refusal is in `submissions` (`{ channel, accountId, ok, code, reason }`) and in the log, and doesn't throw. A rejected or paused template isn't handed in again by itself; change its text or call `templates.submit(id, accountId)`.
-- **`test`** (default `true`) tests an account that is new, changed or failing and registers its webhook. The result is in `test: { ok, code, info }`; a failed test doesn't throw.
-- **Invalid input throws** `CONFIG_INVALID` or `INVALID_REQUEST` with `details.field`. In `bootstrap` that stops Strapi, so call `accounts.define` only when its environment variables are set.
+- **`submit`** is `true` or a list of account ids. It hands the template in at each provider that doesn't have it yet, and creates RCS cards at Twilio. A refusal is in `submissions` (`{ channel, accountId, ok, code, reason }`) and in the log, and doesn't throw. A rejected or paused template isn't handed in again by itself; change its text or call `templates.submit(id, accountId)`. A provider that approved the template or still reviews it is left alone (`submissions` is empty).
+- **`test`** (default `true`) tests an account that is new or failing, has other credentials, or whose provider doesn't have the current webhook address yet, and registers the webhook. The result is in `test: { ok, code, info }`, or `null` when there was nothing to test. A failed test or webhook is logged, doesn't throw, and is tried again at the next start.
+- **Invalid input throws** `CONFIG_INVALID`, `INVALID_REQUEST` or `WEBHOOK_URL_INVALID` with `details.field`. In `bootstrap` that stops Strapi, so call `accounts.define` only when its environment variables are set.
 - **`settings.update`** merges groups such as `routing` or `lookup` one level deep and replaces lists.
 
 | `provider` | `channel`                | `config`                                                                                                                              |
@@ -351,7 +352,7 @@ Base path `/api/magic-messagegate`. Authenticate with a Strapi API token (`Autho
 
 The inbound routes (`/inbound…`, `/conversations…`, `/sandbox/inbound`) return message text and files, so they belong to a separate controller (`inbound-api`): a custom API token only gets them when those permissions are ticked, and send-only tokens cannot read replies. The message log (`GET /messages`, `GET /messages/:id/replies`) returns numbers and texts and is a third controller (`log-api`) for the same reason.
 
-The routes that list, describe and submit templates belong to the controller `template-api`, so a custom token needs those permissions too. A token with full access has them. Accounts and settings have no Content API routes, because they hold credentials; set them in the admin or from server code.
+The routes that list, describe and submit templates belong to the controller `template-api`, so a custom token needs those permissions too. `submit` in the body of `PUT` also needs the permission for `submit`, otherwise the answer is `403`. A token with full access has them all. Accounts and settings have no Content API routes, because they hold credentials; set them in the admin or from server code.
 
 Rate limits (shared across all processes, per token): `rateLimits.sendPerMinute` (600) for `/messages`, `/templates/render` and replies, `rateLimits.templatesPerMinute` (60) for the other `/templates` routes, `rateLimits.lookupPerMinute` (30) for `/lookup` and `/capabilities`, `rateLimits.inboundPerMinute` (300) for the inbound routes and the message log, `rateLimits.downloadPerMinute` (60, per IP) for `/files`. Over the limit: `429` with `Retry-After: 60` and code `RATE_LIMITED`.
 

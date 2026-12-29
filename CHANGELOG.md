@@ -47,6 +47,9 @@ The database updates itself on the first start. With several Strapi instances, s
 
 ### Fixed
 
+* Changing one field of an account reset the others: editing it in the admin set its priority and its limits back, among them the 20 messages per second of a WhatsApp Business App number.
+* Settings with a value this version doesn't know, for example after going back to an older version, fell back to the defaults altogether. Now only that value does.
+* After new credentials for an account, its status showed the last test of the old ones.
 * **Retry** on a failed message asks first when another channel took over. Before, the contact could get the message twice. In code, `messages.retry()` then needs `confirmDuplicateRisk: true`.
 * When a channel could not show a message, for example because a value was missing or the text was too long, the remaining channels were not tried.
 * A delivery report that arrived before the provider had answered the send request was lost, so the message stayed on "sent". When "delivered" and "read" arrived at the same moment, one of them could be lost.

@@ -14,7 +14,7 @@ const { z } = require('zod');
 const { acquireLease, releaseLease } = require('../store/coordination');
 const { MessageGateError, isMessageGateError } = require('../utils/errors');
 const { checkUrl } = require('../utils/url-guard');
-const { twilioKey, statusAt } = require('./approvals');
+const { SENDABLE, twilioKey, statusAt } = require('./approvals');
 const { withDefaults } = require('./settings');
 
 /**
@@ -31,6 +31,8 @@ const templateOptions = z.object({
   submit: z.union([z.boolean(), z.array(z.string().min(1).max(32)).min(1).max(20)]).default(false),
   overwrite: z.boolean().default(true),
 });
+/** A provider has the template and either accepted it or still decides. */
+const HANDED_IN = [...SENDABLE, 'PENDING', 'IN_APPEAL'];
 const accountOptions = z.object({ test: z.boolean().default(true) });
 
 /**
@@ -75,15 +77,18 @@ function createAsCode(ctx, deps) {
       if (waited >= GIVE_UP_MS) throw new MessageGateError('STATE_CHANGED');
       await sleep(WAIT_MS);
     }
-    const renewal = setInterval(() => {
+    let renewal = null;
+    const timer = setInterval(() => {
       // A missed renewal is made up for by the next one.
-      acquireLease(ctx.knex, name, holder, LEASE_MS, ctx.now()).catch(() => {});
+      renewal = acquireLease(ctx.knex, name, holder, LEASE_MS, ctx.now()).catch(() => {});
     }, RENEW_MS);
-    renewal.unref();
+    timer.unref();
     try {
       return await fn();
     } finally {
-      clearInterval(renewal);
+      clearInterval(timer);
+      // One that is still running would take the lease again after its release.
+      await renewal;
       await releaseLease(ctx.knex, name, holder);
     }
   }
@@ -143,10 +148,37 @@ function createAsCode(ctx, deps) {
     return results;
   }
 
+  /** Accounts the code of this process made the default, by channel. */
+  const defaults = new Map();
+
+  /**
+   * Two defaults on one channel would take turns at every start.
+   *
+   * @param {object} account - DTO of an account defined with `isDefault: true`.
+   */
+  function noteDefault({ id, channel }) {
+    if (defaults.has(channel) && defaults.get(channel) !== id)
+      ctx.log.warn(`[magic-messagegate] the code makes two ${channel} accounts the default; the last one stays it`);
+    defaults.set(channel, id);
+  }
+
+  /**
+   * @param {string} documentId - Template.
+   * @param {string} accountId
+   * @returns {Promise<boolean>} Whether the provider of a WhatsApp account has the template already.
+   */
+  async function handedIn(documentId, accountId) {
+    const row = await deps.templates.getRow(documentId);
+    const account = await deps.accounts.getRow(accountId);
+    if (row?.channel !== 'whatsapp' || account?.channel !== 'whatsapp') return false;
+    return HANDED_IN.includes(statusAt(row, account, deps.accounts.configOf(account)));
+  }
+
   const api = {
     /**
      * Hands in a template: wherever it is still missing, or to the provider
-     * of one account, also again after a rejection.
+     * of one account, also again after a rejection. A provider that approved
+     * it or still decides is left alone, because it would start over.
      *
      * @param {string} documentId
      * @param {string} [accountId]
@@ -156,7 +188,8 @@ function createAsCode(ctx, deps) {
      */
     async submit(documentId, accountId) {
       let submissions;
-      if (accountId) {
+      if (accountId && (await handedIn(documentId, accountId))) submissions = [];
+      else if (accountId) {
         const { channel } = await deps.submitTemplate(documentId, accountId);
         submissions = [{ channel, accountId, ok: true, code: null, reason: null }];
       } else submissions = await submitMissing(documentId);
@@ -176,6 +209,10 @@ function createAsCode(ctx, deps) {
      */
     async defineTemplate(input) {
       const { options, definition } = split(templateOptions, input);
+      if (Array.isArray(options.submit))
+        for (const id of options.submit)
+          if (!(await deps.accounts.getRow(id)))
+            throw new MessageGateError('INVALID_REQUEST', undefined, { field: 'submit' });
       return exclusive(`template:${definition.key}:${definition.language}`, async () => {
         const { change, template } = await deps.compositions.define(definition, options);
         const submissions = [];
@@ -197,7 +234,8 @@ function createAsCode(ctx, deps) {
      * provider and name.
      *
      * @param {object} input - As for a new account, plus `test` (default true):
-     *   test a new, changed or failing account, which also registers its webhook.
+     *   test a new, changed or failing account, or one whose provider does not
+     *   have the current webhook address, which also registers the webhook.
      * @returns {Promise<{change: 'created'|'updated'|'unchanged', account: object, test: object|null}>} The account without secrets.
      * @throws {MessageGateError} CONFIG_INVALID, INVALID_REQUEST, STATE_CHANGED
      * @sideeffect Writes the account; the test calls the provider.
@@ -207,11 +245,17 @@ function createAsCode(ctx, deps) {
       const { channel, provider, name } = definition;
       return exclusive(`account:${channel}:${provider}:${String(name).trim()}`, async () => {
         const { change, account } = await deps.accounts.define(definition);
-        if (!options.test || !account.isActive || (change === 'unchanged' && account.health.status === 'ok'))
+        if (definition.isDefault) noteDefault(account);
+        const working = async () => deps.accounts.webhookReady(await deps.accounts.getRow(account.id));
+        if (!options.test || !account.isActive || (account.health.status === 'ok' && (await working())))
           return { change, account, test: null };
         const test = await deps.accounts.testConnection(account.id);
         if (!test.ok)
           ctx.log.warn(`[magic-messagegate] the connection test of an account (${provider}) failed: ${test.code}`);
+        else if (!(await working()))
+          ctx.log.warn(
+            `[magic-messagegate] the webhook of an account (${provider}) was not registered; the next start tries again`
+          );
         return { change, account: deps.accounts.toDto(await deps.accounts.getRow(account.id)), test };
       });
     },
@@ -227,7 +271,7 @@ function createAsCode(ctx, deps) {
     async saveSettings(settings, revision) {
       const url = settings?.outgoingWebhook?.url;
       if (url && !ctx.config.outgoingWebhooks.allowPrivateHosts && !checkUrl(url).ok)
-        throw new MessageGateError('WEBHOOK_URL_INVALID');
+        throw new MessageGateError('WEBHOOK_URL_INVALID', undefined, { field: 'outgoingWebhook.url' });
       return deps.settings.save(settings, revision);
     },
 
@@ -247,8 +291,10 @@ function createAsCode(ctx, deps) {
         const next = { ...value };
         for (const [key, item] of Object.entries(patch))
           next[key] = group(item) && group(value[key]) ? { ...value[key], ...item } : item;
-        // Nothing to save: an installation without saved settings keeps following the defaults.
-        if (isDeepStrictEqual(withDefaults(next), withDefaults(value))) return value;
+        // Compared in the form that is stored. Nothing to save: an installation
+        // without saved settings keeps following the defaults.
+        const checked = deps.settings.schema.safeParse(withDefaults(next));
+        if (checked.success && isDeepStrictEqual(checked.data, value)) return value;
         try {
           return (await api.saveSettings(next, revision)).value;
         } catch (error) {
