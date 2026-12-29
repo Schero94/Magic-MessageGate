@@ -1,12 +1,12 @@
 # Changelog
 
-## [Unreleased]
+# [1.5.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.6...messagegate-v1.5.0) (2026-12-29)
 
-### Summary
+### What's in this release
 
 You can now see who got which message, what it said and what they answered, in the admin panel and through the API. Replies show the number they came from and the message they belong to. Templates start from ready texts, show a live preview while you write, and can be copied to another language or channel.
 
-### Action
+### Do I need to do anything?
 
 Nothing is required, and the database updates itself on the first start. With several Strapi instances, start one first and the others after it.
 
@@ -14,6 +14,10 @@ Two defaults are worth a look:
 
 * **The text of sent messages is now kept.** It is stored encrypted and deleted with the message (90 days by default). To keep no texts, switch off **Settings → Data retention → Keep sent texts**, or send single messages with `logText: false`. One-time codes from templates are never kept. MessageGate cannot recognise a code in free text, so send those with `logText: false`.
 * **`replyTo` can now be a match by time.** Few people quote the message they answer. On WhatsApp and Telegram, such a reply is now linked to the last message sent to that contact, as was already the case for SMS and RCS. The new field `replyMatch` says how sure the link is: `quoted` is certain, `recent` is a match by time.
+
+### Features
+
+* message log with replies, a template builder and log routes for the Content API ([#58](https://github.com/Schero94/Magic-MessageGate/issues/58)) ([5b41f61](https://github.com/Schero94/Magic-MessageGate/commit/5b41f610f40a5e6b8994c9a6b6a2e075b589197c))
 
 ### Added
 
