@@ -1,5 +1,33 @@
 # Changelog
 
+## [Unreleased]
+
+### Summary
+
+The inbox now looks and works like a messenger. All conversations are on the left with the last message and the number of unread ones, the open one is a chat on the right: the contact's messages on one side, yours on the other, with ticks for sent, delivered and read.
+
+### Action
+
+Nothing is required, and the database does not change.
+
+### Added
+
+* **Messenger inbox.** One entry per contact instead of one per message, sorted by the latest activity in either direction. Filter by unread, not done or channel, or find a contact by phone number. On phones the list and the chat each fill the screen.
+* **Chat.** Messages are grouped by day and sender, photos and files show inside the bubbles, and a line marks where the new messages start. Enter sends, Shift + Enter starts a new line, and unsent text stays when you switch conversations. When WhatsApp no longer allows free text, the text field gives way to a button that sends a template.
+* A message that was not delivered says so in the chat and links to the reason in the message log.
+* **Mark as done** finishes a whole conversation. Messages that arrive while you click stay open.
+* Older messages load while you scroll up. Before, a conversation ended after 200 messages.
+* For your code: `conversations.list()` returns the conversations with their last message and unread count. `conversations.history()` and `GET /api/magic-messagegate/conversations/:contactId` accept `until` and return `hasMore`, and sent messages carry `buttons`, `attachment` and `errorCode`.
+
+### Changed
+
+* Contacts show full phone numbers to admins who may read contacts. Masked numbers such as `+491•••07` could belong to several people.
+* Consent in the contact details says Yes or No instead of True or False.
+
+### Security
+
+* A conversation no longer shows the text of messages that are not kept. Until now, a one-time code or a message sent with `logText: false` was readable there until it was delivered, for admins with **Inbox: read** and for API tokens with access to conversations.
+
 # [1.5.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.6...messagegate-v1.5.0) (2026-12-29)
 
 ### What's in this release

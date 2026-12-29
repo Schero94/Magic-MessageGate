@@ -266,14 +266,48 @@ module.exports = ({ strapi }) => {
         },
         strapi
       ),
+    listConversations: read(async (ctx) => {
+      const q = z
+        .object({
+          limit: z.coerce.number().int().min(1).max(200).optional(),
+          channel: channel.optional(),
+          unread: z.enum(['true']).optional(),
+          open: z.enum(['true']).optional(),
+        })
+        .strip()
+        .parse(ctx.query || {});
+      const { phone, country } = await filters(ctx);
+      return core().inbound.conversations(
+        { ...q, phone, country, unread: q.unread === 'true', open: q.open === 'true' },
+        phones(ctx)
+      );
+    }),
+    conversationProcessed: write(async (ctx) => {
+      const { upTo } = z
+        .object({ upTo: z.number().int().positive() })
+        .strict()
+        .parse(ctx.request.body || {});
+      const contact = await core().contacts.getRow(paramId(ctx));
+      if (!contact) throw new MessageGateError('NOT_FOUND');
+      return core().inbound.markConversationProcessed(contact.id, upTo);
+    }),
     conversation: read(async (ctx) => {
       const contact = await core().contacts.getRow(paramId(ctx));
       if (!contact) throw new MessageGateError('NOT_FOUND');
-      const history = await core().inbound.history(contact.document_id, { limit: 200 });
-      await core().inbound.markSeen(contact.id);
+      const { until } = z
+        .object({ until: z.coerce.number().int().positive().optional() })
+        .strip()
+        .parse(ctx.query || {});
+      const history = await core().inbound.history(contact.document_id, { limit: 50, until });
+      // An older page: the caller has the contact already, and nothing new was seen.
+      if (until) return history;
+      const unreadFrom = await core().inbound.firstUnseen(contact.id);
+      await core().inbound.markSeen(contact.id, history.items.at(-1)?.at ?? 0);
       const lastInbound = Number(contact.last_inbound_at || 0);
       return {
         ...history,
+        unreadFrom,
+        ...(await core().inbound.conversationState(contact.id)),
         contact: phones(ctx).revealPhone
           ? await core().contacts.dto(contact)
           : { ...(await core().contacts.dto(contact)), phone: undefined },

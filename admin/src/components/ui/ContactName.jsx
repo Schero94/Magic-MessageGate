@@ -19,7 +19,8 @@ export const contactKindText = (t, contact) => {
 
 /**
  * Contact name in tables and dialogs: the full phone number when the server
- * sent it, unless `masked` is set, else the masked one, else the WhatsApp handle (`@username` or a masked user ID) with a second line that
+ * sent it (admins with "Read contacts"), else the masked one, else the
+ * WhatsApp handle (`@username` or a masked user ID) with a second line that
  * says what it is. Long usernames wrap instead of widening the table (DS
  * table cells are `white-space: nowrap`, so the block resets it and caps its
  * width between 160 and 280 px, so it neither squeezes nor widens the table).
@@ -28,10 +29,9 @@ export const contactKindText = (t, contact) => {
  * @param {object | null | undefined} props.contact - Contact or recipient DTO.
  * @param {string} props.fallback - Text when neither is known (erased or unreadable).
  * @param {boolean} [props.showKind] - Show the second line (default true).
- * @param {boolean} [props.masked] - Never show the full number (contact list).
  * @returns {JSX.Element} Name.
  */
-export const ContactName = ({ contact, fallback, showKind = true, masked = false }) => {
+export const ContactName = ({ contact, fallback, showKind = true }) => {
   const t = useT();
   const kind = showKind ? contactKindText(t, contact) : null;
   return (
@@ -44,7 +44,7 @@ export const ContactName = ({ contact, fallback, showKind = true, masked = false
       style={{ whiteSpace: 'normal' }}
     >
       <Typography fontWeight="semiBold" textColor="neutral800" style={{ overflowWrap: 'anywhere' }}>
-        {contactName(masked ? { ...contact, phone: null } : contact) || fallback}
+        {contactName(contact) || fallback}
       </Typography>
       {kind ? (
         <Typography variant="pi" textColor="neutral600">

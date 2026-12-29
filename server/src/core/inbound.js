@@ -146,6 +146,54 @@ function createInbound(ctx, deps) {
   }
 
   /**
+   * An inbound message as part of a conversation.
+   *
+   * @param {object} dto - Result of `toDto`.
+   * @returns {object}
+   */
+  const inboundItem = (dto) => ({
+    direction: 'inbound',
+    id: dto.id,
+    channel: dto.channel,
+    kind: dto.kind,
+    text: dto.text,
+    buttonPayload: dto.buttonPayload,
+    buttonTitle: dto.buttonTitle,
+    location: dto.location,
+    media: dto.media,
+    status: dto.processedAt ? 'processed' : 'received',
+    replyTo: dto.replyTo,
+    replyMatch: dto.replyMatch,
+    at: dto.receivedAt,
+  });
+
+  /**
+   * A sent message as part of a conversation. The text is the one kept for
+   * the message log (settings `retention.storeText`). Text that is not kept,
+   * such as a one-time code, is never read from the send payload.
+   *
+   * @param {object} m - Message row.
+   * @returns {object}
+   */
+  const outboundItem = (m) => {
+    const content = openContent(m, ctx.encryptionKey);
+    return {
+      direction: 'outbound',
+      id: m.document_id,
+      channel: m.channel,
+      kind: m.template_key ? 'template' : content.attachment ? 'media' : 'text',
+      templateKey: m.template_key || null,
+      text: content.text,
+      buttons: content.buttons,
+      attachment: content.attachment,
+      status: m.status,
+      errorCode: m.error_code || null,
+      replyTo: null,
+      at: Number(m.created_at),
+    };
+  };
+
+  /**
    * DTOs with contact, receiving account and the message each one answers.
    *
    * @param {object[]} rows
@@ -583,10 +631,165 @@ function createInbound(ctx, deps) {
      * Marks inbound messages of a contact as seen in the admin inbox.
      *
      * @param {number} contactId
+     * @param {number} [upTo] - Newest `receivedAt` the admin got; a message that arrives meanwhile stays unread.
      * @returns {Promise<void>}
      */
-    async markSeen(contactId) {
-      await ctx.knex(T.inbound).where('contact_id', contactId).whereNull('seen_at').update({ seen_at: ctx.now() });
+    async markSeen(contactId, upTo = Number.MAX_SAFE_INTEGER) {
+      await ctx
+        .knex(T.inbound)
+        .where('contact_id', contactId)
+        .whereNull('seen_at')
+        .andWhere('received_at', '<=', upTo)
+        .update({ seen_at: ctx.now() });
+    },
+
+    /**
+     * Contacts that wrote at least once, the latest activity first, with the
+     * last message in either direction and the number of unread and open
+     * (not processed) messages. Contacts that only received messages are in
+     * the message log, not here.
+     *
+     * @param {{limit?: number, channel?: string, unread?: boolean, open?: boolean, phone?: string, country?: string}} [query] - `limit` 1 … 200, default 30.
+     * @param {{revealPhone?: boolean}} [options] - Full phone numbers instead of masked ones.
+     * @returns {Promise<{results: object[], hasMore: boolean}>}
+     */
+    async conversations(query = {}, { revealPhone = false } = {}) {
+      const limit = Math.max(1, Math.min(Number(query.limit) || 30, 200));
+      const received = ctx
+        .knex(T.inbound)
+        .whereNotNull('contact_id')
+        .select('contact_id')
+        .max({ last_in: 'received_at' })
+        .select(
+          ctx.knex.raw('SUM(CASE WHEN seen_at IS NULL THEN 1 ELSE 0 END) AS unread_count'),
+          ctx.knex.raw('SUM(CASE WHEN processed_at IS NULL THEN 1 ELSE 0 END) AS open_count')
+        )
+        .groupBy('contact_id');
+      // The filter picks conversations; the counts still cover all their messages.
+      if (query.channel)
+        received.whereIn(
+          'contact_id',
+          ctx.knex(T.inbound).where('channel', query.channel).whereNotNull('contact_id').select('contact_id')
+        );
+      if (query.phone) {
+        const contactId = await deps.contacts.idByPhone(query.phone, query.country || ctx.config.defaultCountry);
+        received.where('contact_id', contactId ?? -1);
+      }
+      const sent = ctx
+        .knex(T.messages)
+        .whereIn('contact_id', ctx.knex(T.inbound).whereNotNull('contact_id').select('contact_id'))
+        .select('contact_id')
+        .max({ last_out: 'created_at' })
+        .groupBy('contact_id');
+      const q = ctx.knex
+        .from(received.as('i'))
+        .leftJoin(sent.as('o'), 'o.contact_id', 'i.contact_id')
+        .select('i.contact_id', 'i.last_in', 'i.unread_count', 'i.open_count', 'o.last_out')
+        .orderByRaw('CASE WHEN o.last_out > i.last_in THEN o.last_out ELSE i.last_in END DESC')
+        .orderBy('i.contact_id', 'desc')
+        .limit(limit + 1);
+      if (query.unread) q.where('i.unread_count', '>', 0);
+      if (query.open) q.where('i.open_count', '>', 0);
+      const found = await q;
+      const page = found.slice(0, limit);
+      const ids = page.map((r) => r.contact_id);
+      if (!ids.length) return { results: [], hasMore: false };
+
+      const newest = async (table, time, times) => {
+        const rows = await ctx.knex(table).whereIn('contact_id', ids).whereIn(time, times).orderBy('id');
+        // Later rows win, so two messages in the same millisecond show the newer one.
+        return new Map(rows.map((row) => [`${row.contact_id}:${Number(row[time])}`, row]));
+      };
+      const [contacts, inbound, outbound] = await Promise.all([
+        ctx.knex(T.contacts).whereIn('id', ids),
+        newest(
+          T.inbound,
+          'received_at',
+          page.map((r) => r.last_in)
+        ),
+        newest(
+          T.messages,
+          'created_at',
+          page.map((r) => r.last_out).filter((v) => v != null)
+        ),
+      ]);
+      const contactById = new Map(contacts.map((c) => [c.id, c]));
+      const results = page.flatMap((r) => {
+        const contact = contactById.get(r.contact_id);
+        const newestIn = inbound.get(`${r.contact_id}:${Number(r.last_in)}`);
+        // Erased or purged since the first query.
+        if (!contact || !newestIn) return [];
+        const dto = toDto(newestIn, { contact, revealPhone });
+        const newestOut = outbound.get(`${r.contact_id}:${Number(r.last_out)}`);
+        const last = newestOut && Number(r.last_out) > Number(r.last_in) ? outboundItem(newestOut) : inboundItem(dto);
+        return {
+          contactId: contact.document_id,
+          contact: dto.contact,
+          unread: Number(r.unread_count),
+          open: Number(r.open_count),
+          last: { ...last, text: last.text ? last.text.slice(0, 200) : null },
+        };
+      });
+      return { results, hasMore: found.length > limit };
+    },
+
+    /**
+     * Marks the messages of a conversation as processed, as an admin does
+     * after answering it.
+     *
+     * @param {number} contactId - Internal contact id.
+     * @param {number} upTo - Newest `receivedAt` the admin saw; later messages stay open.
+     * @returns {Promise<{processed: number}>}
+     */
+    async markConversationProcessed(contactId, upTo) {
+      const count = affected(
+        await ctx
+          .knex(T.inbound)
+          .where('contact_id', contactId)
+          .whereNull('processed_at')
+          .andWhere('received_at', '<=', upTo)
+          .update({ processed_at: ctx.now() })
+      );
+      return { processed: count };
+    },
+
+    /**
+     * Id of the oldest message no admin has opened yet.
+     *
+     * @param {number} contactId - Internal contact id.
+     * @returns {Promise<string|null>}
+     */
+    async firstUnseen(contactId) {
+      const row = await ctx
+        .knex(T.inbound)
+        .where('contact_id', contactId)
+        .whereNull('seen_at')
+        .orderBy([{ column: 'received_at' }, { column: 'id' }])
+        .first('document_id');
+      return row?.document_id ?? null;
+    },
+
+    /**
+     * What a chat has to know about messages that may not be on its page:
+     * the newest one of the contact (an answer refers to it) and how many
+     * are not processed.
+     *
+     * @param {number} contactId - Internal contact id.
+     * @returns {Promise<{open: number, newestInbound: {id: string, channel: string, at: number}|null}>}
+     */
+    async conversationState(contactId) {
+      const mine = () => ctx.knex(T.inbound).where('contact_id', contactId);
+      const [{ total }] = await mine().whereNull('processed_at').count({ total: '*' });
+      const row = await mine()
+        .orderBy([
+          { column: 'received_at', order: 'desc' },
+          { column: 'id', order: 'desc' },
+        ])
+        .first('document_id', 'channel', 'received_at');
+      return {
+        open: Number(total),
+        newestInbound: row ? { id: row.document_id, channel: row.channel, at: Number(row.received_at) } : null,
+      };
     },
 
     /**
@@ -710,13 +913,17 @@ function createInbound(ctx, deps) {
     },
 
     /**
-     * Inbound and outbound messages of a contact in time order.
+     * The newest inbound and outbound messages of a contact in time order.
+     *
+     * Older pages: pass the `at` of the oldest item as `until`. Both limits
+     * include their own millisecond, so that item comes back once more; drop
+     * it by its id.
      *
      * @param {string|{inboundId: string}} ref - contact document id or `{ inboundId }`
-     * @param {{limit?: number, since?: number, includeMedia?: boolean}} [options]
-     * @returns {Promise<{contactId: string, items: object[]}>}
+     * @param {{limit?: number, since?: number, until?: number, includeMedia?: boolean}} [options] - `since` and `until` in epoch milliseconds, inclusive.
+     * @returns {Promise<{contactId: string, items: object[], hasMore: boolean}>} `hasMore`: older messages exist in the range.
      */
-    async history(ref, { limit = 50, since, includeMedia = true } = {}) {
+    async history(ref, { limit = 50, since, until, includeMedia = true } = {}) {
       let contact;
       if (ref && typeof ref === 'object' && ref.inboundId) {
         const row = await api.getRow(ref.inboundId);
@@ -727,62 +934,33 @@ function createInbound(ctx, deps) {
       }
       if (!contact) throw new MessageGateError('NOT_FOUND');
       const max = Math.max(1, Math.min(Number(limit) || 50, 200));
-      const from = Number(since) || 0;
-      const inbound = await ctx
-        .knex(T.inbound)
-        .where('contact_id', contact.id)
-        .andWhere('received_at', '>=', from)
-        .orderBy('received_at', 'desc')
-        .limit(max);
-      const outbound = await ctx
-        .knex(T.messages)
-        .where('contact_id', contact.id)
-        .andWhere('created_at', '>=', from)
-        .orderBy('created_at', 'desc')
-        .limit(max);
+      const range = [Number(since) || 0, Number(until) || Number.MAX_SAFE_INTEGER];
+      const newest = (table, time) =>
+        ctx
+          .knex(table)
+          .where('contact_id', contact.id)
+          .whereBetween(time, range)
+          .orderBy([
+            { column: time, order: 'desc' },
+            { column: 'id', order: 'desc' },
+          ])
+          .limit(max + 1);
+      const inbound = await newest(T.inbound, 'received_at');
+      const outbound = await newest(T.messages, 'created_at');
+      // The answered message can be older than this page.
       const docIds = new Map(outbound.map((m) => [m.id, m.document_id]));
+      const missing = [...new Set(inbound.map((r) => r.reply_to_message_id))].filter((id) => id && !docIds.has(id));
+      if (missing.length)
+        for (const m of await ctx.knex(T.messages).whereIn('id', missing).select('id', 'document_id'))
+          docIds.set(m.id, m.document_id);
       const items = [
-        ...inbound.map((r) => {
-          const dto = toDto(r, { replyTo: docIds.get(r.reply_to_message_id) || null });
-          return {
-            direction: 'inbound',
-            id: dto.id,
-            channel: dto.channel,
-            kind: dto.kind,
-            text: dto.text,
-            buttonPayload: dto.buttonPayload,
-            buttonTitle: dto.buttonTitle,
-            location: dto.location,
-            media: includeMedia ? dto.media : undefined,
-            status: dto.processedAt ? 'processed' : 'received',
-            replyTo: dto.replyTo,
-            replyMatch: dto.replyMatch,
-            at: dto.receivedAt,
-          };
+        ...inbound.toReversed().map((r) => {
+          const item = inboundItem(toDto(r, { replyTo: docIds.get(r.reply_to_message_id) || null }));
+          return includeMedia ? item : { ...item, media: undefined };
         }),
-        ...outbound.map((m) => {
-          // The log keeps the sent text (settings `retention.storeText`).
-          // Without it, the text is only known until the message is delivered.
-          const content = openContent(m, ctx.encryptionKey);
-          const sealed = m.payload_sealed ? tryOpen(m.payload_sealed, 'message-payload', ctx.encryptionKey) : null;
-          const p = sealed?.payload || {};
-          const text = content.text ?? p.text ?? p.caption ?? null;
-          return {
-            direction: 'outbound',
-            id: m.document_id,
-            channel: m.channel,
-            kind: m.template_key ? 'template' : p.kind === 'media' ? 'media' : 'text',
-            templateKey: m.template_key || null,
-            text: typeof text === 'string' ? text : null,
-            status: m.status,
-            replyTo: null,
-            at: Number(m.created_at),
-          };
-        }),
-      ]
-        .sort((a, b) => a.at - b.at)
-        .slice(-max);
-      return { contactId: contact.document_id, items };
+        ...outbound.toReversed().map(outboundItem),
+      ].sort((a, b) => a.at - b.at);
+      return { contactId: contact.document_id, items: items.slice(-max), hasMore: items.length > max };
     },
 
     /**

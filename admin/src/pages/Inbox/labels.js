@@ -1,18 +1,6 @@
 /**
- * Inbox vocabulary: one label per inbound kind, media state and media type.
+ * Inbox vocabulary: one label per media state and media type.
  */
-
-/**
- * @param {(id: string, def: string) => string} t - Translator.
- * @returns {Record<string, string>} Inbound kind labels.
- */
-export const kindLabels = (t) => ({
-  text: t('inbox.kind.text', 'Text'),
-  button: t('inbox.kind.button', 'Button reply'),
-  media: t('inbox.kind.media', 'File'),
-  location: t('inbox.kind.location', 'Location'),
-  other: t('inbox.kind.other', 'Other'),
-});
 
 /**
  * Badge tone and label per media state that is not `ready`. The danger tone

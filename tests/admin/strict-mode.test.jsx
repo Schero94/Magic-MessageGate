@@ -263,57 +263,86 @@ test('messages: replies with their number, deep link, and the filters in the req
   assert.equal(live(result.calls, `${API}/messages/msg000000001`).length, 1);
 });
 
-test('inbox list and conversation: StrictMode mount and clean unmount', async () => {
-  pageRoutes();
-  network.on('GET', `${API}/inbound`, {
-    data: {
-      results: [
-        {
-          id: 'in0000000001',
-          contactId: 'ct0000000001',
-          contact: { phoneMasked: '+49 151 •••• 0189' },
-          channel: 'whatsapp',
-          kind: 'text',
-          text: 'Where is my parcel?',
-          receivedAt: iso(3),
-          seenAt: null,
-          processedAt: null,
-        },
-      ],
-      pagination: pagination(1),
-    },
+test('inbox: conversation list, chat, reply and done; StrictMode mount and clean unmount', async () => {
+  const at = Date.now() - 60 * 60_000;
+  const incoming = {
+    id: 'in0000000001',
+    direction: 'inbound',
+    channel: 'whatsapp',
+    kind: 'text',
+    text: 'Where is my parcel?',
+    status: 'received',
+    replyTo: null,
+    at,
+  };
+  const sent = {
+    id: 'msg000000001',
+    direction: 'outbound',
+    channel: 'whatsapp',
+    kind: 'template',
+    templateKey: 'order_shipped',
+    text: 'Order A-1 is on its way.',
+    buttons: ['Thanks'],
+    attachment: null,
+    status: 'failed',
+    errorCode: 'META_131026',
+    replyTo: null,
+    at: at - 60_000,
+  };
+  const inboxRoutes = () => {
+    pageRoutes();
+    network.on('GET', `${API}/conversations`, {
+      data: {
+        results: [
+          {
+            contactId: 'ct0000000001',
+            contact: { phone: '+4915123450189', phoneMasked: '+491•••89' },
+            unread: 2,
+            open: 1,
+            last: incoming,
+          },
+        ],
+        hasMore: false,
+      },
+    });
+  };
+  inboxRoutes();
+  const list = await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/inbox?show=unread&channel=whatsapp`,
+    permissions: ALL,
   });
-  const list = await checkStrictEntry(<Plugin />, { path: `${BASE}/inbox`, permissions: ALL });
   assert.match(list.html, /Where is my parcel\?/);
-  assert.equal(live(list.mountCalls, `${API}/inbound`).length, 1);
+  assert.match(list.html, /\+4915123450189/);
+  assert.match(list.html, /2 unread messages/);
+  assert.equal(live(list.mountCalls, `${API}/conversations`).length, 1);
+  const [listed] = live(list.mountCalls, `${API}/conversations`);
+  const query = new URL(listed.path, 'http://localhost').searchParams;
+  assert.deepEqual([query.get('unread'), query.get('channel'), query.get('limit')], ['true', 'whatsapp', '30']);
 
-  pageRoutes();
+  inboxRoutes();
   network.on('GET', `${API}/conversations/ct0000000001`, {
     data: {
       contactId: 'ct0000000001',
       contact: contact(),
-      items: [
-        {
-          id: 'in0000000001',
-          direction: 'inbound',
-          channel: 'whatsapp',
-          kind: 'text',
-          text: 'Where is my parcel?',
-          at: iso(3),
-          processedAt: null,
-          replyTo: null,
-        },
-      ],
+      items: [sent, incoming],
+      hasMore: false,
+      unreadFrom: 'in0000000001',
+      open: 1,
+      newestInbound: { id: 'in0000000001', channel: 'whatsapp', at },
+      whatsappWindowOpen: true,
+      windowClosesAt: at + 24 * 3_600_000,
     },
   });
   const conversation = await checkStrictEntry(<Plugin />, {
     path: `${BASE}/inbox/ct0000000001`,
     permissions: ALL,
     async whileMounted() {
-      network.on('POST', `${API}/inbound/in0000000001/processed`, {
-        data: { id: 'in0000000001', processedAt: iso(0), alreadyProcessed: false },
-      });
-      await click(button('Mark processed'));
+      const log = document.querySelector('section [role="log"]');
+      assert.match(log.textContent, /Order A-1 is on its way\..*Not delivered.*New.*Where is my parcel\?/s);
+      assert.equal(log.querySelector('a[href*="message=msg000000001"]').textContent, 'Why?');
+      assert.equal(document.querySelectorAll('h1').length, 1);
+      network.on('POST', `${API}/conversations/ct0000000001/processed`, { data: { processed: 1 } });
+      await click(button('Mark as done'));
     },
     allowLeaks: [TOAST_LISTENER],
     allowDuplicateGets: [
@@ -321,16 +350,20 @@ test('inbox list and conversation: StrictMode mount and clean unmount', async ()
         path: `${API}/inbound/unread`,
         reason: 'the tab badge counts again after the conversation load marked its messages read',
       },
+      {
+        path: `${API}/conversations`,
+        reason: 'the list next to the chat loads again for the same reason',
+      },
     ],
   });
   const order = conversation.mountCalls.filter((call) => !call.aborted && call.fromPlugin).map((call) => call.pathname);
   // The second badge request follows the conversation load (notifyInboxSeen), not the remount.
   assert.equal(order.lastIndexOf(`${API}/inbound/unread`) > order.indexOf(`${API}/conversations/ct0000000001`), true);
-  assert.match(conversation.html, /Where is my parcel\?/);
   // Loading the conversation marks it read on the server: one live load, not two.
   assert.equal(live(conversation.mountCalls, `${API}/conversations/ct0000000001`).length, 1);
-  const processed = conversation.calls.filter((call) => call.pathname === `${API}/inbound/in0000000001/processed`);
-  assert.equal(processed.length, 1, 'one POST per click');
+  const done = conversation.calls.filter((call) => call.pathname === `${API}/conversations/ct0000000001/processed`);
+  assert.equal(done.length, 1, 'one POST per click');
+  assert.deepEqual(JSON.parse(done[0].body), { upTo: at }, 'only what the admin has seen');
 });
 
 test('inbox tab badge: one 30 s poll and one window listener while mounted, none after', async () => {
