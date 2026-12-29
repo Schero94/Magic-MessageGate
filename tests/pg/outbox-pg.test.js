@@ -12,6 +12,7 @@ const { startFakeProviders } = require('../helpers/fake-providers');
 const { pgKnex } = require('../helpers/core');
 const { seed, startWorkers, assertExactlyOnce } = require('../helpers/multiprocess');
 const { dropSchema } = require('../../server/src/store/schema');
+const { hit } = require('../../server/src/store/coordination');
 
 const URL = process.env.MG_TEST_PG_URL || 'postgres://strapi@127.0.0.1:5440/mg_test';
 
@@ -35,6 +36,15 @@ test('claim SQL uses FOR UPDATE SKIP LOCKED on PostgreSQL', async () => {
   const claim = queries.find((q) => /update "mg_messages"/i.test(q));
   assert.match(claim, /for update skip locked/i);
   assert.match(claim, /returning \*/i);
+});
+
+test('hits that arrive together each get their own count', async () => {
+  await seed(knex, fake, 1);
+  const counts = await Promise.all(Array.from({ length: 40 }, () => hit(knex, 'rate:test', 60_000)));
+  assert.deepEqual(
+    counts.sort((a, b) => a - b),
+    Array.from({ length: 40 }, (_, i) => i + 1)
+  );
 });
 
 test('8 processes on PostgreSQL send 300 messages exactly once', { timeout: 240_000 }, async () => {

@@ -1,6 +1,6 @@
 # Magic MessageGate
 
-> Strapi 5 plugin (npm: strapi-plugin-magic-messagegate, plugin id: magic-messagegate) that sends and receives messages over WhatsApp (Meta Cloud API), RCS (Twilio), Telegram (Bot API) and SMS (seven.io, Twilio): send -> receive -> process -> automate. It has a durable exactly-once outbox, attachments, delivery and read tracking, inbound messages with buttons and files, a fallback chain (WhatsApp -> RCS -> SMS; e-mail through Magic Mail only when enabled), per-channel consent with STOP keywords, number checks, a dry run, a sandbox mode for tests, and an admin built from the Strapi Design System.
+> Strapi 5 plugin (npm: strapi-plugin-magic-messagegate, plugin id: magic-messagegate) that sends and receives messages over WhatsApp (Meta Cloud API or Twilio), RCS (Twilio), Telegram (Bot API) and SMS (seven.io, Twilio): send -> receive -> process -> automate. It has a durable exactly-once outbox, messages written once and sent in the native form of each channel (buttons, lists, polls; numbered answers by SMS), automatic channel choice (RCS -> WhatsApp -> Telegram -> SMS, SMS always last; e-mail through Magic Mail only when enabled), attachments, delivery and read tracking, inbound messages with buttons and files, per-channel consent with STOP keywords, number checks, a dry run, a sandbox mode for tests, and an admin built from the Strapi Design System.
 
 Current version: __PACKAGE_VERSION__ (npm).
 
@@ -10,17 +10,20 @@ Key facts for code generation:
 
 - Send from Strapi code: `strapi.plugin('magic-messagegate').service('messages').send({ to, template, language, variables, idempotencyKey })` returns `{ id, status, channel, duplicate }`.
 - Send from another service: `POST /api/magic-messagegate/messages` with a Strapi API token and body `{ "data": { ... } }`. 202 = queued, 200 = duplicate idempotency key. Users-permissions logins get 403 unless `contentApi.allowUsersPermissions` is true.
+- Leave `channel` on `auto`: the first channel that reaches the contact is used. `fallbackAfterMinutes` moves on when RCS or WhatsApp report no delivery in time (off by default, the contact may get the message twice).
+- Answers look the same on every channel: `kind: 'button'` with `buttonPayload` for a tap, a Telegram vote (`mon,wed`) and a number typed by SMS. Pass your own reference as `metadata` when sending and read it with `messages.get(replyTo)`; the message id changes when the next channel takes over.
 - Always pass an `idempotencyKey` derived from your own business event. Never resend a message with status `uncertain` yourself.
+- WhatsApp runs through Meta or Twilio with the same calls and events. `approvals` on a template lists the state at each provider; `approvalStatus: 'APPROVED'` means at least one account can send it. Do not branch on the provider.
 - Business-initiated WhatsApp messages need an approved template. Free text only works within 24 hours after the contact's last message.
 - Sending needs granted consent for the channel, except an AUTHENTICATION template sent with `transactional: true`.
 - The official APIs cannot tell whether a number is on WhatsApp before sending, whether someone is online, or (on Telegram and SMS) whether a message was read.
 - Attachments: `attachment: { fileId }` (media library) or `{ url, mimeType }` (public https; JPEG, PNG, PDF, MP4). SMS gets a signed expiring link.
 - Dry run: `send(input, { dryRun: true })` or `POST /messages` with `"dryRun": true` returns chain, steps, account, masked recipient and rendered payload without sending.
 - Message log: `service('messages').list({ templateKey, replied, phone, status, channel, from, to }, { revealPhone: true })` and `.get(id)` return the recipient, the sent text and the replies with their number; from outside `GET /messages` and `GET /messages/:id/replies` (own token permission `log-api`). One-time codes are never kept; `logText: false` keeps a text out of the log.
-- `replyTo` is certain with `replyMatch: 'quoted'` or a `buttonPayload`; with `replyMatch: 'recent'` it was matched by time.
+- `replyTo` is certain with `replyMatch: 'quoted'`; with `replyMatch: 'recent'` it was matched by time (also a numbered answer by SMS).
 - Inbound: `messagegate.message.received` `{ inboundId, contactId, channel, replyTo, replyMatch?, kind, buttonPayload?, media? }` once across processes; then `service('inbound').get(id)`, `.getMedia(id, { as: 'buffer'|'stream'|'base64' })`, `.createMediaUrl(id)`, `service('conversations').history({ inboundId })`, `service('messages').reply(inboundId, { text })` (WhatsApp free text only within 24 h, else `WINDOW_CLOSED`), `service('inbound').markProcessed(id)`.
 - Number checks: `service('lookup').check(phone, { hlr: true })` (seven.io HLR, paid, cached), `service('lookup').capabilities(phone)` (free). `lookup.blockInactiveNumbers` makes sends fail with `NUMBER_INACTIVE`. There is no official WhatsApp or RCS capability check.
-- Tests: `providers.mode: 'sandbox'` (or `sandboxConfig()` from `strapi-plugin-magic-messagegate/testing`), magic numbers `+4915550000001`-`008`, `sandbox.simulateInbound(...)`.
+- Tests: `providers.mode: 'sandbox'` (or `sandboxConfig()` from `strapi-plugin-magic-messagegate/testing`), magic numbers `+4915550000001`-`010`, `sandbox.simulateInbound(...)`.
 - Events on `strapi.eventHub`: `messagegate.message.queued|sent|delivered|read|failed|uncertain|expired|discarded|fallback|received`, `messagegate.media.ready|failed`, `messagegate.contact.opted-out`, `messagegate.contact.unreachable`, `messagegate.template.status-changed`. Payloads contain no phone numbers or text.
 
 ## Used by

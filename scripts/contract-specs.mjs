@@ -75,7 +75,25 @@ const SOURCES = {
     commit: '090e1654f5ca1f6a01b6a117fbec5f75c44f44d7 (tag 2.11.1)',
     sha256: '3cfc240e5e2031fb3307e8e11dea81d678a9dc75a61eba39db0e1c1cd9cdf7e0',
     format: 'json',
-    operations: [['post', '/v1/Content']],
+    operations: [
+      ['post', '/v1/Content'],
+      ['delete', '/v1/Content/{Sid}'],
+      ['get', '/v1/Content/{Sid}/ApprovalRequests'],
+      ['post', '/v1/Content/{ContentSid}/ApprovalRequests/whatsapp'],
+      ['get', '/v1/ContentAndApprovals'],
+    ],
+    schemas: [],
+  },
+  twilio_messaging: {
+    url: 'https://raw.githubusercontent.com/twilio/twilio-oai/090e1654f5ca1f6a01b6a117fbec5f75c44f44d7/spec/json/twilio_messaging_v2.json',
+    repository: 'https://github.com/twilio/twilio-oai',
+    commit: '090e1654f5ca1f6a01b6a117fbec5f75c44f44d7 (tag 2.11.1)',
+    sha256: 'e318dc8a985e587078d277c154ad76ee273e45ce309089eed726227f7178986d',
+    format: 'json',
+    operations: [
+      ['get', '/v2/Channels/Senders'],
+      ['post', '/v2/Channels/Senders/{Sid}'],
+    ],
     schemas: [],
   },
   seven: {
@@ -102,6 +120,7 @@ const TELEGRAM_METHODS = [
   'sendMessage',
   'sendPhoto',
   'sendDocument',
+  'sendPoll',
   'getFile',
   'answerCallbackQuery',
   'setWebhook',
@@ -127,6 +146,11 @@ const TELEGRAM_TYPES = [
   'LinkPreviewOptions',
   'InlineKeyboardMarkup',
   'InlineKeyboardButton',
+  'CopyTextButton',
+  'InputPollOption',
+  'Poll',
+  'PollOption',
+  'PollAnswer',
   'ResponseParameters',
 ];
 
@@ -138,10 +162,10 @@ const SEVEN_WEBHOOKS_URL = 'https://docs.seven.io/en/rest-api/webhooks';
  * https://www.twilio.com/docs/messaging/guides/track-outbound-message-status
  * (status callbacks), plus OptOutType from
  * https://support.twilio.com/hc/en-us/articles/31560110671259 . Read
- * 2026-11-20. Twilio publishes no machine-readable list.
+ * 2026-12-29. Twilio publishes no machine-readable list.
  */
 const TWILIO_WEBHOOK = {
-  retrieved: '2026-11-20',
+  retrieved: '2026-12-29',
   sources: [
     'https://www.twilio.com/docs/messaging/guides/webhook-request',
     'https://www.twilio.com/docs/messaging/guides/track-outbound-message-status',
@@ -183,6 +207,8 @@ const TWILIO_WEBHOOK = {
     'ToCountry',
     'ProfileName',
     'WaId',
+    'ExternalUserId',
+    'Username',
     'Forwarded',
     'FrequentlyForwarded',
     'OriginalRepliedMessageSender',
@@ -211,6 +237,9 @@ const TWILIO_WEBHOOK = {
     'EventType',
   ],
   optOutTypes: ['STOP', 'START', 'HELP'],
+  // On no page: read in case Twilio sends them for a list answer. Without
+  // them the answer is found by its title (core/answers.js, fromTitle).
+  undocumented: ['ListId', 'ListTitle'],
 };
 
 /**
@@ -423,18 +452,29 @@ function extractSevenExamples(html) {
   return out;
 }
 
+/**
+ * Twilio's published examples contain account and resource SIDs of real
+ * looking accounts. The tests only need their form, so they become Twilio's
+ * own placeholder (`ACaaaa…`) and no foreign identifier enters the repository.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+const maskSids = (value) => value.replace(/\b([A-Z]{2})[0-9a-f]{32}\b/g, (_, prefix) => prefix + 'a'.repeat(32));
+
 /** Sorted, stable JSON for diffs. */
 const stable = (value) =>
   `${JSON.stringify(
     value,
-    (_, v) =>
-      v && typeof v === 'object' && !Array.isArray(v)
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, v[k]])
-          )
-        : v,
+    (_, v) => {
+      if (typeof v === 'string') return maskSids(v);
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return v;
+      return Object.fromEntries(
+        Object.keys(v)
+          .sort()
+          .map((k) => [k, v[k]])
+      );
+    },
     2
   )}\n`;
 

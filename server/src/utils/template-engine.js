@@ -12,6 +12,7 @@
  * more than four consecutive spaces, so those are normalised.
  */
 const { z } = require('zod');
+const { numberedAnswers, TELEGRAM_CAPTION } = require('../shared/compose.mjs');
 
 const NAMED = /\{\{\s*([a-z][a-z0-9_]{0,59})\s*\}\}/g;
 const POSITIONAL = /\{\{\s*([1-9][0-9]?)\s*\}\}/g;
@@ -46,9 +47,10 @@ function placeholders(text, format) {
 function templateVariables(template) {
   const format = template.parameterFormat === 'positional' ? 'positional' : 'named';
   const c = template.content || {};
-  const texts = [c.header?.format === 'TEXT' ? c.header.text : '', c.body, c.title, c.text];
+  const texts = [c.header?.format === 'TEXT' ? c.header.text : '', c.body, c.title, c.text, c.poll?.question];
   for (const button of c.buttons || []) {
     if (button.type === 'URL') texts.push(button.url);
+    if (button.type === 'COPY') texts.push(button.value);
   }
   const names = [];
   for (const text of texts) {
@@ -199,17 +201,14 @@ function truncateTelegramText(html, max) {
 }
 
 /**
- * Validates variables and renders a template for its channel.
+ * Checks the variables of a message and removes control characters.
  *
- * @param {{channel: string, key: string, language: string, parameterFormat?: string, content: object, variables: Array<object>}} template
+ * @param {{variables: Array<object>}} template
  * @param {Record<string, unknown>} input
- * @param {{headerMedia?: {link: string, filename?: string}|null}} [options] - WhatsApp media
- *   header for this message (attachment or the template's default file).
- * @returns {{payload: object, preview: string, sms?: object}}
+ * @returns {Record<string, string>}
  * @throws {{code: 'MISSING_VARIABLE'|'INVALID_VARIABLE', details: object}}
  */
-function render(template, input, options = {}) {
-  const format = template.parameterFormat === 'positional' ? 'positional' : 'named';
+function valuesOf(template, input) {
   const parsed = variablesSchema(template.variables).safeParse(input || {});
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -222,8 +221,27 @@ function render(template, input, options = {}) {
     error.details = { field: field.slice(0, 60) };
     throw error;
   }
-  const values = Object.fromEntries(Object.entries(parsed.data).map(([k, v]) => [k, clean(v)]));
+  return Object.fromEntries(Object.entries(parsed.data).map(([k, v]) => [k, clean(v)]));
+}
+
+/**
+ * Validates variables and renders a template for its channel.
+ *
+ * @param {{channel: string, key: string, language: string, parameterFormat?: string, content: object, variables: Array<object>}} template
+ * @param {Record<string, unknown>} input
+ * @param {{headerMedia?: {link: string, filename?: string}|null, session?: string|null, pollAsButtons?: boolean}} [options] -
+ *   `headerMedia`: WhatsApp media header for this message (attachment or the template's default file);
+ *   `session`: send the WhatsApp content as a message inside the 24-hour window (`whatsappSessionForm`);
+ *   `pollAsButtons`: Telegram inline buttons instead of a poll whose votes would not be reported.
+ * @returns {{payload: object, preview: string, tail?: string, sms?: object}} `tail`: numbered answers of an SMS, part of the text
+ * @throws {{code: 'MISSING_VARIABLE'|'INVALID_VARIABLE', details: object}}
+ */
+function render(template, input, options = {}) {
+  const format = template.parameterFormat === 'positional' ? 'positional' : 'named';
+  const values = valuesOf(template, input);
   const c = template.content || {};
+
+  if (template.channel === 'whatsapp' && options.session) return renderSession(c, values, format, options);
 
   if (template.channel === 'whatsapp') {
     const param = (name) =>
@@ -281,12 +299,13 @@ function render(template, input, options = {}) {
           parameters: [{ type: 'payload', payload: button.payload }],
         });
       }
-      if (button.type === 'COPY_CODE' && button.variable) {
+      if (button.type === 'COPY_CODE' && (button.variable || button.value)) {
+        const code = button.variable ? (values[button.variable] ?? '') : button.value;
         components.push({
           type: 'button',
           sub_type: 'copy_code',
           index: String(index),
-          parameters: [{ type: 'coupon_code', coupon_code: whatsappParam(values[button.variable] ?? '').slice(0, 15) }],
+          parameters: [{ type: 'coupon_code', coupon_code: whatsappParam(code).slice(0, 15) }],
         });
       }
     });
@@ -308,15 +327,33 @@ function render(template, input, options = {}) {
     // (https://core.telegram.org/bots/api#sendmessage). Cutting HTML could
     // break a tag or entity, so an over-long result is refused instead.
     const text = fill(c.text, values, format, escapeHtml);
-    if (telegramVisibleLength(text) > 4096) {
-      const error = new Error('INVALID_VARIABLE');
-      error.code = 'INVALID_VARIABLE';
-      error.details = { field: 'text', reason: 'too_long' };
-      throw error;
+    const poll = Boolean(c.poll) && !options.pollAsButtons;
+    if (telegramVisibleLength(text) > (poll ? TELEGRAM_CAPTION : 4096)) throw variableError('text', 'too_long');
+    const buttons = (c.buttons || []).map((b) => telegramButton(b, values, format));
+    const preview = fill(c.text, values, format);
+    if (!c.poll) {
+      const payload = { text };
+      if (buttons.length) payload.buttons = buttons;
+      return { payload, preview };
     }
-    const payload = { text };
-    if (c.buttons?.length) payload.buttons = c.buttons.map((b) => ({ title: b.title, payload: b.payload }));
-    return { payload, preview: fill(c.text, values, format) };
+    const question = safeSlice(fill(c.poll.question, values, format), 300);
+    if (poll)
+      return {
+        payload: {
+          kind: 'poll',
+          text,
+          question,
+          options: c.answers.options.map((o) => o.title),
+          multiple: c.poll.multiple === true,
+          ...(buttons.length ? { buttons } : {}),
+        },
+        preview: [preview, question].filter(Boolean).join('\n\n'),
+      };
+    const answers = c.answers.options.map((o) => ({ title: o.title, payload: o.payload }));
+    return {
+      payload: { text: [text, escapeHtml(question)].filter(Boolean).join('\n\n'), buttons: [...answers, ...buttons] },
+      preview: [preview, question].filter(Boolean).join('\n\n'),
+    };
   }
 
   if (template.channel === 'rcs') {
@@ -339,8 +376,77 @@ function render(template, input, options = {}) {
     };
   }
 
-  const text = safeSlice(fill(c.text, values, format), 1600);
-  return { payload: { text }, preview: text, sms: smsSegments(text) };
+  const tail = c.answers ? numberedAnswers(c.answers) : '';
+  const own = safeSlice(fill(c.text, values, format), tail ? 1600 - tail.length - 2 : 1600);
+  const text = [own, tail].filter(Boolean).join('\n\n');
+  return { payload: { text }, preview: text, ...(tail ? { tail } : {}), sms: smsSegments(text) };
+}
+
+/**
+ * @param {string} field
+ * @param {string} reason
+ * @returns {Error & {code: string, details: object}}
+ */
+const variableError = (field, reason) =>
+  Object.assign(new Error('INVALID_VARIABLE'), { code: 'INVALID_VARIABLE', details: { field, reason } });
+
+/**
+ * Button of a Telegram template with its variables filled. The Bot API
+ * refuses the whole message for one bad address, so it is checked here.
+ *
+ * @param {{type?: string, title: string, payload?: string, url?: string, value?: string}} button
+ * @param {Record<string,string>} values
+ * @param {'named'|'positional'} format
+ * @returns {{title: string, payload?: string, url?: string, copy?: string}}
+ */
+function telegramButton(button, values, format) {
+  if (button.type === 'COPY') {
+    const copy = fill(button.value, values, format);
+    if (!copy || copy.length > 256) throw variableError('buttons', 'copy');
+    return { title: button.title, copy };
+  }
+  if (button.type !== 'URL') return { title: button.title, payload: button.payload };
+  let url = null;
+  try {
+    url = new URL(fill(button.url, values, format).trim());
+  } catch {
+    // reported below
+  }
+  if (!url || !/^https?:$/.test(url.protocol)) throw variableError('buttons', 'url');
+  return { title: button.title, url: url.toString() };
+}
+
+/**
+ * WhatsApp content as a message inside the 24-hour window.
+ *
+ * @param {object} c - Compiled WhatsApp content.
+ * @param {Record<string,string>} values
+ * @param {'named'|'positional'} format
+ * @param {{session: string, headerMedia?: {link: string, filename?: string}|null}} options
+ * @returns {{payload: object, preview: string}}
+ */
+function renderSession(c, values, format, { session, headerMedia }) {
+  const text = fill(c.body, values, format);
+  const title = c.header?.format === 'TEXT' ? fill(c.header.text, values, format) : null;
+  const preview = [title, text, c.footer].filter(Boolean).join('\n\n');
+  if (session === 'text') return { payload: { kind: 'text', text: safeSlice(text, 4096) }, preview };
+  const replies = (c.buttons || []).filter((b) => b.type === 'QUICK_REPLY');
+  const described = new Map((c.answers?.options || []).map((o) => [o.payload, o.description]));
+  const payload = { kind: session, text: safeSlice(text, 1024) };
+  if (title) payload.header = { text: safeSlice(title, 60) };
+  else if (headerMedia) payload.header = { mediaType: c.header.format.toLowerCase(), ...headerMedia };
+  if (c.footer) payload.footer = c.footer;
+  if (session === 'cta') {
+    const [link] = c.buttons;
+    payload.link = { title: link.text, url: fill(link.url, values, format) };
+  } else
+    payload.buttons = replies.map((b) => ({
+      id: b.payload,
+      title: b.text,
+      ...(session === 'list' && described.get(b.payload) ? { description: described.get(b.payload) } : {}),
+    }));
+  if (session === 'list') payload.label = c.answers.label;
+  return { payload, preview };
 }
 
 module.exports = {
@@ -351,6 +457,8 @@ module.exports = {
   templateVariables,
   variablesSchema,
   render,
+  valuesOf,
+  whatsappParam,
   fillRaw,
   smsSegments,
   escapeHtml,

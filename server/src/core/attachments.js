@@ -46,6 +46,8 @@ const MMS_MAX_BYTES = 5 * MB;
 /** Size caps per channel and type (bytes). */
 const LIMITS = Object.freeze({
   whatsapp: { 'image/jpeg': 5 * MB, 'image/png': 5 * MB, 'video/mp4': 16 * MB, 'application/pdf': 100 * MB },
+  // https://www.twilio.com/docs/whatsapp/guidance-whatsapp-media-messages
+  whatsappTwilio: { 'image/jpeg': 5 * MB, 'image/png': 5 * MB, 'video/mp4': 16 * MB, 'application/pdf': 16 * MB },
   rcs: { 'image/jpeg': 16 * MB, 'image/png': 16 * MB, 'video/mp4': 16 * MB, 'application/pdf': 16 * MB },
   telegramPhoto: { 'image/jpeg': 5 * MB, 'image/png': 5 * MB },
   telegramDocument: { 'application/pdf': 20 * MB },
@@ -198,14 +200,15 @@ function createAttachments(ctx) {
      *
      * @param {string} channel
      * @param {object} file - Result of `resolve`.
-     * @param {{mmsFallback?: boolean}} [options] - RCS: Twilio may fall back to
-     *   MMS (`twilioFallback`), so the file must fit MMS's 5 MB.
+     * @param {{mmsFallback?: boolean, provider?: string}} [options] - RCS: Twilio
+     *   may fall back to MMS (`twilioFallback`), so the file must fit MMS's 5 MB.
+     *   WhatsApp: provider of the account, Twilio takes smaller files than Meta.
      * @returns {{mode: 'media'|'photo'|'document'|'link'}|{mode: 'unsupported', code: string}}
      */
     plan(channel, file, options = {}) {
       const within = (limits) => limits[file.mimeType] && (file.size === null || file.size <= limits[file.mimeType]);
       if (channel === 'whatsapp' || channel === 'rcs') {
-        const limits = LIMITS[channel];
+        const limits = LIMITS[channel === 'whatsapp' && options.provider === 'twilio' ? 'whatsappTwilio' : channel];
         if (!limits[file.mimeType]) return { mode: 'unsupported', code: 'ATTACHMENT_TYPE_NOT_ALLOWED' };
         if (!within(limits)) return { mode: 'unsupported', code: 'ATTACHMENT_TOO_LARGE' };
         if (channel === 'rcs' && options.mmsFallback && file.size !== null && file.size > MMS_MAX_BYTES) {

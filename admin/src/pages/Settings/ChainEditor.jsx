@@ -1,13 +1,25 @@
-import { Box, Field, Flex, IconButton, SingleSelect, SingleSelectOption, Typography } from '@strapi/design-system';
+import {
+  Box,
+  Button,
+  Field,
+  Flex,
+  IconButton,
+  SingleSelect,
+  SingleSelectOption,
+  Typography,
+} from '@strapi/design-system';
 import { ArrowDown, ArrowUp, Cross } from '@strapi/icons';
 
 import { useT } from '../../hooks/useT';
 import { CHAIN_CHANNELS, channelLabels } from '../../utils/channels';
-import { moveInChain } from '../../utils/settings.mjs';
+import { Notice } from '../../components/ui/Notice';
+import { canMove, isSmsLast, moveInChain, smsLast } from '../../utils/settings.mjs';
 
 /**
  * Ordered fallback chain: the first channel is tried first, the next one
  * when the contact cannot be reached (no consent, not on WhatsApp, failed).
+ * SMS always comes after the messengers. An order saved by an older version
+ * stays until it is changed.
  *
  * @param {object} props - Props.
  * @param {string} props.name - Field name.
@@ -23,10 +35,30 @@ import { moveInChain } from '../../utils/settings.mjs';
 export const ChainEditor = ({ name, label, hint, error, value, onChange, emailAvailable, disabled }) => {
   const t = useT();
   const channels = channelLabels(t);
+  const ordered = isSmsLast(value);
   const remaining = CHAIN_CHANNELS.filter((c) => !value.includes(c) && (c !== 'email' || emailAvailable));
   return (
     <Field.Root name={name} hint={hint} error={error}>
       <Field.Label>{label}</Field.Label>
+      {!ordered ? (
+        <Box paddingBottom={2}>
+          <Notice
+            variant="warning"
+            action={
+              !disabled ? (
+                <Button variant="secondary" size="S" onClick={() => onChange(smsLast(value))}>
+                  {t('chain.smsLast.action', 'Move SMS to the end')}
+                </Button>
+              ) : null
+            }
+          >
+            {t(
+              'chain.smsLast',
+              'SMS stands before other channels. It reaches almost every phone, so the channels behind it are hardly ever used.'
+            )}
+          </Notice>
+        </Box>
+      ) : null}
       <Flex tag="ol" direction="column" alignItems="stretch" gap={2} aria-label={label}>
         {value.map((channel, index) => (
           <Flex
@@ -53,23 +85,23 @@ export const ChainEditor = ({ name, label, hint, error, value, onChange, emailAv
                 <IconButton
                   variant="ghost"
                   label={t('chain.up', 'Move {channel} up', { channel: channels[channel] })}
-                  disabled={index === 0}
-                  onClick={() => onChange(moveInChain(value, index, -1))}
+                  disabled={!canMove(value, index, -1)}
+                  onClick={() => onChange(smsLast(moveInChain(value, index, -1)))}
                 >
                   <ArrowUp />
                 </IconButton>
                 <IconButton
                   variant="ghost"
                   label={t('chain.down', 'Move {channel} down', { channel: channels[channel] })}
-                  disabled={index === value.length - 1}
-                  onClick={() => onChange(moveInChain(value, index, 1))}
+                  disabled={!canMove(value, index, 1)}
+                  onClick={() => onChange(smsLast(moveInChain(value, index, 1)))}
                 >
                   <ArrowDown />
                 </IconButton>
                 <IconButton
                   variant="ghost"
                   label={t('chain.remove', 'Remove {channel}', { channel: channels[channel] })}
-                  onClick={() => onChange(value.filter((c) => c !== channel))}
+                  onClick={() => onChange(smsLast(value.filter((c) => c !== channel)))}
                 >
                   <Cross />
                 </IconButton>
@@ -84,7 +116,7 @@ export const ChainEditor = ({ name, label, hint, error, value, onChange, emailAv
             aria-label={t('chain.add', 'Add a channel')}
             placeholder={t('chain.add', 'Add a channel')}
             value={null}
-            onChange={(next) => onChange([...value, next])}
+            onChange={(next) => onChange(smsLast([...value, next]))}
           >
             {remaining.map((c) => (
               <SingleSelectOption key={c} value={c}>

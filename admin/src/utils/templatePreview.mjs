@@ -4,6 +4,8 @@
  * unsaved changes. The server render stays authoritative on send.
  */
 
+import { numberedAnswers, telegramHtml } from '../../../server/src/shared/compose.mjs';
+
 const NAMED = /\{\{\s*([a-z][a-z0-9_]{0,59})\s*\}\}/g;
 const POSITIONAL = /\{\{\s*([1-9][0-9]?)\s*\}\}/g;
 const GSM7 =
@@ -34,8 +36,11 @@ export function placeholders(text, format = 'named') {
 export function templateVariables(template) {
   const format = template.parameterFormat === 'positional' ? 'positional' : 'named';
   const c = template.content || {};
-  const texts = [c.header?.format === 'TEXT' ? c.header.text : '', c.body, c.title, c.text];
-  for (const button of c.buttons || []) if (button.type === 'URL') texts.push(button.url);
+  const texts = [c.header?.format === 'TEXT' ? c.header.text : '', c.body, c.title, c.text, c.poll?.question];
+  for (const button of c.buttons || []) {
+    if (button.type === 'URL') texts.push(button.url);
+    if (button.type === 'COPY') texts.push(button.value);
+  }
   const names = [];
   for (const text of texts) for (const name of placeholders(text, format)) if (!names.includes(name)) names.push(name);
   return names;
@@ -67,6 +72,75 @@ export function previewParts(text, values = {}, examples = {}, format = 'named')
   return parts;
 }
 
+/** Telegram tags and the style they stand for. */
+const STYLE_OF_TAG = {
+  b: 'bold',
+  strong: 'bold',
+  i: 'italic',
+  em: 'italic',
+  s: 'struck',
+  strike: 'struck',
+  del: 'struck',
+  code: 'code',
+  pre: 'code',
+};
+const ENTITIES = { lt: '<', gt: '>', amp: '&', quot: '"' };
+
+/**
+ * Splits a text into passages with their formatting, as the channel shows
+ * it: `*bold*` on WhatsApp, HTML tags on Telegram, none on RCS and SMS.
+ *
+ * @param {string} text - Template text; placeholders are kept.
+ * @param {string} channel - Channel.
+ * @returns {Array<{text: string, bold?: true, italic?: true, struck?: true, code?: true}>} Passages.
+ */
+export function richParts(text, channel) {
+  const source = String(text || '');
+  if (channel !== 'whatsapp' && channel !== 'telegram') return source ? [{ text: source }] : [];
+  const html = channel === 'whatsapp' ? telegramHtml(source) : source;
+  const parts = [];
+  const open = new Map();
+  const push = (raw) => {
+    if (!raw) return;
+    const styles = [...open].filter(([, depth]) => depth > 0).map(([style]) => [style, true]);
+    parts.push({
+      text: raw.replace(/&(lt|gt|amp|quot);/g, (_, name) => ENTITIES[name]),
+      ...Object.fromEntries(styles),
+    });
+  };
+  let last = 0;
+  for (const match of html.matchAll(/<(\/?)([a-z][a-z0-9-]*)(?:\s[^<>]*)?>/gi)) {
+    push(html.slice(last, match.index));
+    const style = STYLE_OF_TAG[match[2].toLowerCase()];
+    if (style) open.set(style, (open.get(style) || 0) + (match[1] ? -1 : 1));
+    last = match.index + match[0].length;
+  }
+  push(html.slice(last));
+  return parts;
+}
+
+/**
+ * Main text of a template without its formatting, for lists and short
+ * previews.
+ *
+ * @param {{channel: string, content?: object}} template - Template.
+ * @returns {string} Text (unrendered placeholders kept).
+ */
+export const contentText = ({ channel, content = {} }) =>
+  richParts(content.body ?? (content.text || content.poll?.question), channel)
+    .map((part) => part.text)
+    .join('');
+
+/**
+ * Whole text of an SMS: the numbered answers follow the text, as the server
+ * renders it.
+ *
+ * @param {{text?: string, answers?: object}} content - SMS content.
+ * @returns {string} Text (unrendered placeholders kept).
+ */
+export const smsText = (content) =>
+  [content?.text, content?.answers ? numberedAnswers(content.answers) : ''].filter(Boolean).join('\n\n');
+
 /**
  * Plain rendered text.
  *
@@ -92,7 +166,7 @@ export function renderText(text, values, examples, format) {
  */
 export function rcsFallbackText(content) {
   const c = content || {};
-  return c.title ? `${c.title}\n\n${c.text || ''}` : String(c.text || '');
+  return [c.title, c.text, c.answers ? numberedAnswers(c.answers) : ''].filter(Boolean).join('\n\n');
 }
 
 /**

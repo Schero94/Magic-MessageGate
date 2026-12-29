@@ -32,14 +32,25 @@ export const VersionsCard = ({ template, versions, canAdd }) => {
       )}
       action={
         canAdd ? (
-          <LinkButton
-            tag={NavLink}
-            to={`${BASE}/new?from=${encodeURIComponent(template.id)}&as=variant`}
-            variant="secondary"
-            startIcon={<Plus />}
-          >
-            {t('editor.versions.add', 'Add version')}
-          </LinkButton>
+          <Flex gap={2} wrap="wrap">
+            {!versions.some((v) => v.compositionId && v.language === template.language) ? (
+              <LinkButton
+                tag={NavLink}
+                to={`${BASE}/new?channel=all&from=${encodeURIComponent(template.id)}`}
+                variant="secondary"
+              >
+                {t('editor.versions.all', 'Use on all channels')}
+              </LinkButton>
+            ) : null}
+            <LinkButton
+              tag={NavLink}
+              to={`${BASE}/new?from=${encodeURIComponent(template.id)}&as=variant`}
+              variant="secondary"
+              startIcon={<Plus />}
+            >
+              {t('editor.versions.add', 'Add version')}
+            </LinkButton>
+          </Flex>
         ) : null
       }
     >

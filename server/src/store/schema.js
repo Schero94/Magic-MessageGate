@@ -19,7 +19,7 @@
  * @see https://knexjs.org/guide/schema-builder.html
  */
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 6;
 
 const T = Object.freeze({
   accounts: 'mg_accounts',
@@ -40,6 +40,9 @@ const T = Object.freeze({
   inbound: 'mg_inbound',
   hooksOut: 'mg_webhook_out',
   waWindows: 'mg_wa_windows',
+  compositions: 'mg_compositions',
+  earlyStatuses: 'mg_early_statuses',
+  windowContents: 'mg_window_contents',
 });
 
 /** @type {Array<[string, (t: any) => void]>} */
@@ -335,6 +338,57 @@ const DEFINITIONS = [
       t.primary(['contact_id', 'account_id'], 'mg_wa_windows_pk');
     },
   ],
+  // 1.7: cross-channel messages. One row holds the message as it was
+  // written; the channel templates compiled from it stay in mg_templates.
+  [
+    T.compositions,
+    (t) => {
+      t.increments('id').primary();
+      t.string('document_id', 32).notNullable().unique();
+      t.string('key', 120).notNullable();
+      t.string('language', 16).notNullable();
+      t.string('name', 160).notNullable();
+      t.string('category', 24).notNullable().defaultTo('UTILITY');
+      t.text('message').notNullable();
+      t.text('variables').notNullable();
+      t.string('channels', 120).notNullable();
+      t.integer('version').notNullable().defaultTo(1);
+      t.boolean('is_active').notNullable().defaultTo(true);
+      t.bigInteger('created_at').notNullable();
+      t.bigInteger('updated_at').notNullable();
+      t.unique(['key', 'language'], { indexName: 'mg_compositions_key_uq' });
+    },
+  ],
+  // 1.7: delivery statuses that arrived before the send request was answered
+  // (the message had no provider id yet). Applied by the sender, kept briefly.
+  [
+    T.earlyStatuses,
+    (t) => {
+      t.increments('id').primary();
+      t.string('provider_message_id', 128).notNullable();
+      t.string('status', 16).notNullable();
+      t.string('code', 64);
+      t.bigInteger('at').notNullable();
+      t.bigInteger('created_at').notNullable();
+      t.index(['provider_message_id'], 'mg_early_provider_idx');
+      t.index(['created_at'], 'mg_early_created_idx');
+    },
+  ],
+  // 1.8: Twilio sends buttons and lists inside the 24-hour WhatsApp window
+  // only through a Content resource. One per form of message and Twilio
+  // account; what differs from message to message is a variable.
+  [
+    T.windowContents,
+    (t) => {
+      t.increments('id').primary();
+      t.string('provider', 16).notNullable();
+      t.string('owner', 64).notNullable();
+      t.string('shape', 64).notNullable();
+      t.string('remote_id', 64).notNullable();
+      t.bigInteger('created_at').notNullable();
+      t.unique(['provider', 'owner', 'shape'], { indexName: 'mg_window_contents_uq' });
+    },
+  ],
 ];
 
 /**
@@ -374,6 +428,48 @@ const COLUMNS = [
   // 1.5: how an inbound message was linked to ours: `quoted` (the provider
   // named the message) or `recent` (last message to the contact in the window).
   [T.inbound, 'reply_match', (t) => t.string('reply_match', 8)],
+  // 1.7: the cross-channel message a channel template was compiled from.
+  [
+    T.templates,
+    'composition_id',
+    (t) => {
+      t.string('composition_id', 32);
+      t.index(['composition_id'], 'mg_templates_composition_idx');
+    },
+  ],
+  // 1.7: the answers a message offered, sealed, so that "1" in an SMS or a
+  // Telegram poll vote becomes the same payload as a tapped button.
+  [T.messages, 'answers_sealed', (t) => t.text('answers_sealed')],
+  // 1.7: second provider id of a message (Telegram poll id): votes name the
+  // poll, not the message.
+  [
+    T.messages,
+    'provider_ref',
+    (t) => {
+      t.string('provider_ref', 64);
+      t.index(['provider_ref'], 'mg_messages_ref_idx');
+    },
+  ],
+  // 1.7: when the next channel is due (failed, or not delivered in time).
+  // Null: nothing to do. `advanced_at` marks that the next channel took over.
+  [
+    T.messages,
+    'advance_at',
+    (t) => {
+      t.bigInteger('advance_at');
+      t.index(['advance_at'], 'mg_messages_advance_idx');
+    },
+  ],
+  [T.messages, 'advanced_at', (t) => t.bigInteger('advanced_at')],
+  // 1.7: minutes without a delivery report before the next channel, or null.
+  [T.messages, 'advance_after', (t) => t.integer('advance_after')],
+  // 1.7: channels that were passed over for this message, with the reason.
+  [T.messages, 'skipped', (t) => t.text('skipped')],
+  // 1.8: approvals of a WhatsApp template at providers other than Meta, JSON
+  // by `provider:owner` (Twilio account). Meta keeps `approval_status`.
+  [T.templates, 'approvals', (t) => t.text('approvals')],
+  // 1.8: who signed an early report (`twilio:AC…`), checked when it is applied.
+  [T.earlyStatuses, 'owner', (t) => t.string('owner', 64)],
 ];
 
 /**

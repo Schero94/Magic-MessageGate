@@ -30,7 +30,7 @@ function sendError(ctx, status, code, message, details) {
   ctx.status = status;
   ctx.body = {
     data: null,
-    error: { status, name: NAMES[status] || 'ApplicationError', message, details: { code, ...(details || {}) } },
+    error: { status, name: NAMES[status] || 'ApplicationError', message, details: { ...(details || {}), code } },
   };
 }
 

@@ -50,6 +50,12 @@ module.exports = {
       admin('POST', '/templates/:id/preview', 'previewTemplate', 'templates.read'),
       admin('POST', '/templates/:id/submit', 'submitTemplate', 'templates.submit'),
 
+      admin('GET', '/compositions', 'listCompositions', 'templates.read'),
+      admin('GET', '/compositions/:id', 'getComposition', 'templates.read'),
+      admin('POST', '/compositions', 'createComposition', 'templates.manage'),
+      admin('PUT', '/compositions/:id', 'updateComposition', 'templates.manage'),
+      admin('DELETE', '/compositions/:id', 'deleteComposition', 'templates.manage'),
+
       admin('GET', '/messages', 'listMessages', 'messages.read'),
       admin('GET', '/messages/export', 'exportMessages', 'messages.read', 'contacts.export'),
       admin('GET', '/messages/:id', 'getMessage', 'messages.read'),
@@ -99,6 +105,11 @@ module.exports = {
       { method: 'POST', path: '/lookup', handler: 'content-api.lookup', config: { policies: [] } },
       { method: 'POST', path: '/capabilities', handler: 'content-api.capabilities', config: { policies: [] } },
       { method: 'POST', path: '/templates/render', handler: 'content-api.renderTemplate', config: { policies: [] } },
+      // Creating and submitting templates: separate controller = separate token permissions.
+      { method: 'GET', path: '/templates', handler: 'template-api.list', config: { policies: [] } },
+      { method: 'GET', path: '/templates/:id', handler: 'template-api.get', config: { policies: [] } },
+      { method: 'PUT', path: '/templates/:key/:language', handler: 'template-api.define', config: { policies: [] } },
+      { method: 'POST', path: '/templates/:id/submit', handler: 'template-api.submit', config: { policies: [] } },
       // Inbound text and files: separate controller = separate token permissions.
       { method: 'GET', path: '/inbound', handler: 'inbound-api.list', config: { policies: [] } },
       { method: 'GET', path: '/inbound/:id', handler: 'inbound-api.get', config: { policies: [] } },

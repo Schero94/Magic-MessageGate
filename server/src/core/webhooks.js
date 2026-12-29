@@ -15,12 +15,13 @@ const signatures = require('../utils/signatures');
 const { parsePhone } = require('../utils/phone');
 const seven = require('../adapters/seven');
 const twilio = require('../adapters/twilio');
+const { twilioKey } = require('./approvals');
 
 const META_STATUS = { sent: 'sent', delivered: 'delivered', read: 'read', played: 'read', failed: 'failed' };
 
 /**
  * @param {import('./context').CoreContext} ctx
- * @param {{settings: object, accounts: object, templates: object, contacts: object, outbox: object, inbound: object}} deps
+ * @param {{settings: object, accounts: object, templates: object, contacts: object, outbox: object, inbound: object, answers: object}} deps
  */
 function createWebhooks(ctx, deps) {
   /**
@@ -63,8 +64,19 @@ function createWebhooks(ctx, deps) {
    * @returns {Promise<object|null>} stored row or null (duplicate)
    */
   async function receive(input) {
-    const row = await deps.inbound.record(input);
+    // An SMS has no buttons: "1" is the numbered answer of the last question.
+    // Opt-out words always win over an answer with the same name.
+    const typed = input.kind === 'text' && input.contact && !(await isOptOut(input.text));
+    let answer = null;
+    if (typed && input.channel === 'sms') answer = await deps.answers.fromText(input.contact, input.text, input.at);
+    else if (typed && input.channel === 'whatsapp' && input.provider === 'twilio')
+      answer = await deps.answers.fromTitle(input.contact, input.text, input.at, {
+        accountId: input.account.id,
+        repliedTo: input.replyProviderId,
+      });
+    const row = await deps.inbound.record({ ...input, ...answer });
     if (!row || !input.contact) return row;
+    await deps.outbox.answered(row.reply_to_message_id);
     await deps.contacts.touch(input.contact.id, 'inbound', input.at, input.channel, input.account?.id ?? null);
     if (input.text && (await isOptOut(input.text))) {
       await deps.contacts.setConsent(input.contact.id, input.channel, 'revoked', 'keyword');
@@ -195,6 +207,27 @@ function createWebhooks(ctx, deps) {
     return null;
   }
 
+  /**
+   * Stores a poll vote as the answer to the message the poll was sent with.
+   *
+   * @param {object} account
+   * @param {object} vote - PollAnswer
+   * @returns {Promise<void>}
+   */
+  async function telegramVote(account, vote) {
+    const answer = await deps.answers.fromPoll(account, vote);
+    if (!answer) return;
+    await receive({
+      provider: 'telegram',
+      providerMessageId: answer.key,
+      channel: 'telegram',
+      contact: answer.contact,
+      account,
+      at: ctx.now(),
+      ...answer.input,
+    });
+  }
+
   const api = {
     /**
      * Meta GET verification (hub.challenge).
@@ -318,6 +351,10 @@ function createWebhooks(ctx, deps) {
         await telegramCallback(account, config, body.callback_query);
         return { status: 200 };
       }
+      if (body.poll_answer) {
+        await telegramVote(account, body.poll_answer);
+        return { status: 200 };
+      }
       const message = body?.message;
       if (!message?.chat?.id || message.chat.type !== 'private') return { status: 200 };
       const chatId = String(message.chat.id);
@@ -378,7 +415,7 @@ function createWebhooks(ctx, deps) {
     },
 
     /**
-     * Twilio status callbacks and inbound SMS (form-encoded).
+     * Twilio status callbacks and inbound SMS, RCS and WhatsApp messages (form-encoded).
      *
      * @param {object} account
      * @param {{headers: Record<string,string>, params: Record<string,string>, url: string}} request
@@ -486,6 +523,16 @@ function createWebhooks(ctx, deps) {
   }
 
   /**
+   * @param {object} query - CallbackQuery; its message carries the keyboard.
+   * @returns {string|undefined} Label of the pressed button.
+   */
+  function pressedTitle(query) {
+    const rows = query.message?.reply_markup?.inline_keyboard;
+    const button = Array.isArray(rows) ? rows.flat().find((b) => b?.callback_data === query.data) : null;
+    return typeof button?.text === 'string' ? button.text.slice(0, 100) : undefined;
+  }
+
+  /**
    * Inline keyboard press: answer the callback query (the client shows a
    * spinner until then) and store the button payload.
    *
@@ -507,6 +554,7 @@ function createWebhooks(ctx, deps) {
           account,
           kind: 'button',
           buttonPayload: typeof query.data === 'string' ? query.data.slice(0, 64) : null,
+          buttonTitle: pressedTitle(query),
           replyProviderId: query.message?.message_id ? `${chatId}:${query.message.message_id}` : null,
           at: ctx.now(),
         })
@@ -540,6 +588,8 @@ function createWebhooks(ctx, deps) {
       rawBody,
     });
     if (!valid) return { status: 401 };
+    // The signature proves this Twilio account; it says nothing about others.
+    const owner = twilioKey(config.accountSid);
     // Repeated fields were only needed for the signature; the handler reads the first value.
     const params = Object.fromEntries(Object.entries(fields || {}).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]));
     const sid = params.MessageSid || params.SmsSid;
@@ -548,12 +598,14 @@ function createWebhooks(ctx, deps) {
       const status = String(params.MessageStatus).toLowerCase();
       const mapped = twilio.STATUS[status];
       if (mapped) {
-        await once('twilio', `st:${sid}:${status}`, async () => {
+        // Per account, so that a report of another account does not count as the real one.
+        await once('twilio', `st:${sid}:${status}:${config.accountSid}`, async () => {
           await deps.outbox.applyProviderStatus({
             providerMessageId: sid,
             status: mapped,
             at: ctx.now(),
             code: mapped === 'failed' ? `TWILIO_${Number(params.ErrorCode) || status.toUpperCase()}` : null,
+            owner,
           });
         });
       }
@@ -561,7 +613,13 @@ function createWebhooks(ctx, deps) {
     }
     if (params.From && (typeof params.Body === 'string' || Number(params.NumMedia) > 0)) {
       const from = String(params.From);
-      if (/^whatsapp:/i.test(from)) return { status: 200 };
+      const message = twilioMessage(params);
+      if (message.replyProviderId && !(await deps.outbox.sentThrough(message.replyProviderId, owner)))
+        message.replyProviderId = null;
+      if (/^whatsapp:/i.test(from)) {
+        await twilioWhatsapp(account, config, params, sid, message);
+        return { status: 200 };
+      }
       const contact = await contactByPhone(from);
       if (!contact) return { status: 200 };
       const channel = /^rcs:/i.test(from) || account.channel === 'rcs' ? 'rcs' : 'sms';
@@ -572,17 +630,99 @@ function createWebhooks(ctx, deps) {
         contact,
         account,
         at: ctx.now(),
-        ...twilioMessage(params),
+        ...message,
       });
-      // Advanced Opt-Out sends OptOutType=STOP|START|HELP when the whole
-      // message matched one of the Messaging Service's keywords; Twilio then
-      // blocks further messages (error 21610). START is not treated as
-      // consent: consent comes from the app.
-      if (row && String(params.OptOutType || '').toUpperCase() === 'STOP') {
-        await deps.contacts.setConsent(contact.id, channel, 'revoked', 'provider-opt-out');
-      }
+      if (row) await twilioOptOut(contact, channel, params);
     }
     return { status: 200 };
+  }
+
+  /**
+   * Advanced Opt-Out sends OptOutType=STOP|START|HELP when the whole message
+   * matched one of the Messaging Service's keywords; Twilio then blocks
+   * further messages (error 21610). START is not treated as consent: consent
+   * comes from the app.
+   *
+   * @param {object} contact
+   * @param {string} channel
+   * @param {Record<string, string>} params
+   * @returns {Promise<void>}
+   */
+  async function twilioOptOut(contact, channel, params) {
+    if (String(params.OptOutType || '').toUpperCase() !== 'STOP') return;
+    await deps.contacts.setConsent(contact.id, channel, 'revoked', 'provider-opt-out');
+  }
+
+  /**
+   * WhatsApp account a Twilio message was sent to. One Messaging Service or
+   * one webhook address may serve SMS, RCS and several WhatsApp numbers, and
+   * the 24-hour window belongs to the number. Deactivated accounts count, so
+   * that their messages are not taken for those of another number.
+   *
+   * @param {object} account - Account of the webhook address.
+   * @param {object} config - Its config.
+   * @param {Record<string, string>} params
+   * @returns {Promise<object|null>} Null when the number is not connected here.
+   */
+  async function whatsappAccountFor(account, config, params) {
+    const own = account.channel === 'whatsapp' ? [account] : [];
+    const others = (await deps.accounts.forChannel('whatsapp', { inactive: true })).filter((a) => a.id !== account.id);
+    const all = [...own, ...others]
+      .filter((a) => a.provider === 'twilio')
+      .map((a) => ({ account: a, config: deps.accounts.configOf(a) }))
+      .filter((a) => a.config.accountSid === config.accountSid);
+    const number = String(params.To || '').replace(/^whatsapp:/i, '');
+    const service = params.MessagingServiceSid;
+    const found =
+      all.find((a) => a.config.from && a.config.from === number) ||
+      all.find((a) => !a.config.from && service && a.config.messagingServiceSid === service) ||
+      all.find((a) => !a.config.from && a.account.id === account.id);
+    return found?.account ?? null;
+  }
+
+  /**
+   * WhatsApp message received by a Twilio number.
+   * https://www.twilio.com/docs/messaging/guides/webhook-request
+   *
+   * @param {object} account - Account of the webhook address.
+   * @param {object} config - Its config.
+   * @param {Record<string, string>} params
+   * @param {string} sid
+   * @param {object} message - From `twilioMessage`.
+   * @returns {Promise<void>}
+   */
+  async function twilioWhatsapp(account, config, params, sid, message) {
+    const owner = await whatsappAccountFor(account, config, params);
+    if (!owner) {
+      // Stored under another number, the answer would leave through that one.
+      if (account.channel === 'whatsapp')
+        ctx.log.warn(
+          `[magic-messagegate] account ${account.document_id}: a WhatsApp message to a number that is not connected was ignored`
+        );
+      return;
+    }
+    const settings = await deps.settings.get();
+    // A person who hides the number is known by a business-scoped user ID.
+    // https://www.twilio.com/docs/whatsapp/key-concepts : `whatsapp:US.1A2B…` in both fields.
+    const bare = (value) => String(value || '').replace(/^whatsapp:/i, '');
+    const from = bare(params.From);
+    const contact = await deps.contacts.upsertByWhatsapp({
+      phone: from.startsWith('+') ? from : null,
+      userId: bare(params.ExternalUserId) || (from.startsWith('+') ? null : from),
+      username: params.Username || null,
+      country: settings.defaultCountry,
+    });
+    if (!contact) return;
+    const row = await receive({
+      provider: 'twilio',
+      providerMessageId: sid,
+      channel: 'whatsapp',
+      contact,
+      account: owner,
+      at: ctx.now(),
+      ...message,
+    });
+    if (row) await twilioOptOut(contact, 'whatsapp', params);
   }
 }
 
@@ -615,7 +755,33 @@ function sevenTime(value) {
 }
 
 /**
- * Maps Twilio inbound webhook parameters (SMS, MMS, RCS) to MessageGate fields.
+ * Choice made in a WhatsApp message with buttons or a list.
+ *
+ * A pressed button comes as `ButtonPayload` and `ButtonText`. For a list the
+ * webhook reference names no field: `ListId` and `ListTitle` are read because
+ * they mirror the list-picker's own fields, `InteractiveData` because it is
+ * documented as the raw answer. When all are missing, the text is compared
+ * with the options that were offered (`answers.fromTitle`).
+ *
+ * @param {Record<string,string>} p
+ * @returns {{id: string, title: string|undefined}|null}
+ */
+function twilioChoice(p) {
+  if (p.ButtonPayload) return { id: p.ButtonPayload, title: p.ButtonText };
+  if (p.ListId) return { id: p.ListId, title: p.ListTitle || p.Body };
+  if (!p.InteractiveData) return null;
+  try {
+    const data = JSON.parse(p.InteractiveData);
+    const reply = [data, data?.interactive].map((d) => d?.list_reply || d?.button_reply).find(Boolean);
+    return typeof reply?.id === 'string' && reply.id ? { id: reply.id, title: reply.title || p.Body } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Maps Twilio inbound webhook parameters (SMS, MMS, RCS, WhatsApp) to
+ * MessageGate fields.
  * https://www.twilio.com/docs/messaging/guides/webhook-request
  *
  * @param {Record<string,string>} p
@@ -629,11 +795,12 @@ function twilioMessage(p) {
       ? p.OriginalRepliedMessageSid
       : null,
   };
-  if (p.ButtonPayload) {
+  const choice = twilioChoice(p);
+  if (choice) {
     Object.assign(out, {
       kind: 'button',
-      buttonPayload: String(p.ButtonPayload).slice(0, 256),
-      buttonTitle: p.ButtonText,
+      buttonPayload: String(choice.id).slice(0, 256),
+      buttonTitle: choice.title,
     });
   } else if (Number(p.NumMedia) > 0 && p.MediaUrl0) {
     Object.assign(out, {

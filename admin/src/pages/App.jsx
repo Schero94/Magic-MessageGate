@@ -16,6 +16,7 @@ import { useInboxUnread } from './Inbox/useInboxUnread';
 import { MessagesPage } from './Messages';
 import { SettingsPage } from './Settings';
 import { TemplatesPage } from './Templates';
+import { AllChannelsEditorPage } from './Templates/AllChannelsEditor';
 import { TemplateEditorPage } from './Templates/TemplateEditor';
 
 const BASE = `/plugins/${PLUGIN_ID}`;
@@ -54,7 +55,7 @@ const App = () => {
   const navigate = useNavigate();
   const rbac = useMgRBAC();
   const unread = useInboxUnread(rbac.inbound.read);
-  const isEditor = /\/templates\/(new|[a-z0-9]{6,32})\/?$/.test(location.pathname);
+  const isEditor = /\/templates\/(new|message\/[a-z0-9]{6,32}|[a-z0-9]{6,32})\/?$/.test(location.pathname);
 
   const labels = {
     messages: t('nav.messages', 'Messages'),
@@ -76,6 +77,7 @@ const App = () => {
       <Page.Main aria-label={isEditor ? undefined : labels[active]}>
         {isEditor ? (
           <Routes>
+            <Route path="templates/message/:messageId" element={<AllChannelsEditorPage />} />
             <Route path="templates/:id" element={<TemplateEditorPage />} />
           </Routes>
         ) : (

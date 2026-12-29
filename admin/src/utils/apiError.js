@@ -1,3 +1,5 @@
+import { reasonText } from './reasons';
+
 /**
  * Reads the stable error code and safe details from a useFetchClient error.
  * The server answers `{ error: { status, message, details: { code, ... } } }`.
@@ -25,10 +27,28 @@ export function apiError(error) {
  */
 export function errorMessage(t, error) {
   const { code, details, status } = apiError(error);
+  const known = codeMessage(t, code, details);
+  if (known) return known;
+  if (status === 403) return t('error.FORBIDDEN', 'You do not have permission for this action.');
+  return t('error.GENERIC', 'Something went wrong. Try again.');
+}
+
+/**
+ * Explanation of a MessageGate error code, also for the channels a message
+ * skipped.
+ *
+ * @param {(id: string, def: string, values?: object) => string} t - Translator.
+ * @param {string | null} code - Error code.
+ * @param {object} [details] - Safe details of the error.
+ * @returns {string | null} Message, or null for an unknown code.
+ */
+export function codeMessage(t, code, details = {}) {
   switch (code) {
     case 'INVALID_PHONE':
       return t('error.INVALID_PHONE', 'The phone number is not a valid mobile number.');
     case 'INVALID_REQUEST':
+      if (details.reason === 'too_long')
+        return t('error.TEXT_TOO_LONG', 'The text is too long for the WhatsApp account. Twilio takes 1600 characters.');
       return t('error.INVALID_REQUEST', 'Some input is invalid ({field}).', { field: details.field || '-' });
     case 'CONFIG_INVALID':
       return t('error.CONFIG_INVALID', 'The configuration is invalid ({field}).', { field: details.field || '-' });
@@ -69,7 +89,7 @@ export function errorMessage(t, error) {
     case 'AUTH_TEMPLATE_FROM_META':
       return t(
         'error.AUTH_TEMPLATE_FROM_META',
-        'WhatsApp authentication templates are created in WhatsApp Manager and imported with "Sync templates".'
+        'WhatsApp authentication templates are created in WhatsApp Manager or the Twilio Console and imported with "Sync templates".'
       );
     case 'ATTACHMENT_NOT_FOUND':
       return t('error.ATTACHMENT_NOT_FOUND', 'The attachment file does not exist.');
@@ -85,6 +105,11 @@ export function errorMessage(t, error) {
         "The file is larger than the channel allows. RCS with Twilio's own SMS fallback allows 5 MB, the MMS limit."
       );
     case 'ATTACHMENT_UNSUPPORTED':
+      if (details.reason === 'caption')
+        return t(
+          'error.ATTACHMENT_CAPTION',
+          'Twilio does not deliver text together with a PDF or a video. Send the text and the file one after the other.'
+        );
       return t('error.ATTACHMENT_UNSUPPORTED', 'No channel in the chain can carry this attachment.');
     case 'MEDIA_NOT_READY':
       return t('error.MEDIA_NOT_READY', 'The file is not available yet (download pending, quarantined or failed).');
@@ -113,13 +138,12 @@ export function errorMessage(t, error) {
     case 'LOOKUP_BUDGET_EXCEEDED':
       return t('error.LOOKUP_BUDGET_EXCEEDED', 'The monthly lookup budget is used up.');
     case 'PROVIDER_ERROR':
-      return t('error.PROVIDER_ERROR', 'The provider rejected the request ({reason}).', {
-        reason: details.reason || '-',
+      return t('error.PROVIDER_ERROR', 'The provider rejected the request: {reason}', {
+        reason: reasonText(t, details.reason) || details.reason || '-',
       });
     case 'EMBEDDED_SIGNUP_DISABLED':
       return t('error.EMBEDDED_SIGNUP_DISABLED', 'Connecting with Meta is not set up on the server yet.');
     default:
-      if (status === 403) return t('error.FORBIDDEN', 'You do not have permission for this action.');
-      return t('error.GENERIC', 'Something went wrong. Try again.');
+      return null;
   }
 }

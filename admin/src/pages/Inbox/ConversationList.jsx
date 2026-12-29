@@ -24,7 +24,7 @@ import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
 import { conversationParams, daysAgo } from '../../utils/chat.mjs';
 import { contactName, phoneFilter } from '../../utils/contacts.mjs';
-import { mediaPresentation } from '../../utils/inbox.mjs';
+import { mediaPresentation, plainMessage } from '../../utils/inbox.mjs';
 import { ContactAvatar } from './ContactAvatar';
 import { DeliveryMark } from './DeliveryMark';
 import { mediaTypeLabels } from './labels';
@@ -73,7 +73,8 @@ function previewText(t, last) {
   if (last.kind === 'location') return last.location?.name || t('inbox.location.shared', 'Shared location');
   if (last.kind === 'button')
     return last.buttonTitle || last.buttonPayload || t('inbox.button.tapped', 'Tapped a button');
-  if (last.text) return last.text;
+  if (last.text) return plainMessage(last);
+  if (last.attachment) return last.attachment.filename || t('inbox.media.file', 'File');
   if (last.templateKey) return t('inbox.outbound.template', 'Template {key}', { key: last.templateKey });
   return t('inbox.noText', 'No text stored.');
 }

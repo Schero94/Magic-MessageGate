@@ -16,7 +16,6 @@ const { actionId } = require('../permissions');
 
 const id = z.string().regex(/^[a-z0-9]{6,32}$/);
 const channel = z.enum(['whatsapp', 'rcs', 'telegram', 'sms']);
-const { checkUrl } = require('../utils/url-guard');
 const { DEFAULT_VERSION: META_DEFAULT_VERSION } = require('../adapters/meta');
 /** Inline display in the admin only for these types; everything else downloads. */
 const INLINE = new Set([
@@ -170,7 +169,7 @@ module.exports = ({ strapi }) => {
     // The Meta verify token must be pasted into the Meta app dashboard for
     // manually connected numbers; POST (not GET) keeps it out of caches and logs.
     revealVerifyToken: write((ctx) => core().accounts.verifyToken(paramId(ctx))),
-    syncTemplates: write((ctx) => core().templates.syncFromMeta(paramId(ctx))),
+    syncTemplates: write((ctx) => core().syncTemplates(paramId(ctx))),
 
     // Templates
     listTemplates: read(async (ctx) => {
@@ -200,11 +199,19 @@ module.exports = ({ strapi }) => {
       const vars = z.record(z.string().max(60), z.string().max(1024)).optional().parse(ctx.request.body?.variables);
       return core().templates.preview(paramId(ctx), vars);
     }),
-    submitTemplate: write(async (ctx) => {
-      const accountId = id.parse(ctx.request.body?.accountId);
-      const row = await core().templates.getRow(paramId(ctx));
-      if (row?.channel === 'rcs') return core().templates.submitToTwilio(paramId(ctx), accountId);
-      return core().templates.submitToMeta(paramId(ctx), accountId);
+    submitTemplate: write((ctx) => core().submitTemplate(paramId(ctx), id.parse(ctx.request.body?.accountId))),
+
+    // Cross-channel messages: one text, one template per channel
+    listCompositions: read(() => core().compositions.list()),
+    getComposition: read(async (ctx) => ({
+      ...(await core().compositions.get(paramId(ctx))),
+      sendUrl: `${core().ctx.apiBase}/messages`,
+    })),
+    createComposition: write((ctx) => core().compositions.create(ctx.request.body || {})),
+    updateComposition: write((ctx) => core().compositions.update(paramId(ctx), ctx.request.body || {})),
+    deleteComposition: write(async (ctx) => {
+      await core().compositions.remove(paramId(ctx));
+      return { deleted: true };
     }),
 
     // Messages
@@ -415,11 +422,7 @@ module.exports = ({ strapi }) => {
         .object({ settings: z.record(z.string(), z.unknown()), revision: z.number().int().min(0) })
         .strict()
         .parse(ctx.request.body || {});
-      const hook = body.settings?.outgoingWebhook;
-      if (hook && typeof hook === 'object' && hook.url && !core().ctx.config.outgoingWebhooks.allowPrivateHosts) {
-        if (!checkUrl(hook.url).ok) throw new MessageGateError('WEBHOOK_URL_INVALID');
-      }
-      return core().settings.save(body.settings, body.revision);
+      return core().asCode.saveSettings(body.settings, body.revision);
     }),
     // The signing secret is shown once; POST keeps it out of caches and logs.
     rotateWebhookSecret: write(() => core().hooksOut.rotateSecret()),

@@ -27,7 +27,7 @@ import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { apiError } from '../../utils/apiError';
 import { CHANNELS, channelLabels } from '../../utils/channels';
-import { renderText, templateVariables } from '../../utils/templatePreview.mjs';
+import { contentText, renderText, templateVariables } from '../../utils/templatePreview.mjs';
 import { languageLabel } from '../../utils/languages.mjs';
 import { validateSend } from '../../utils/send.mjs';
 
@@ -147,7 +147,7 @@ export const SendMessageModal = ({ onClose, onSent, initial }) => {
 
   const preview = selected
     ? renderText(
-        selected.content?.body ?? selected.content?.text ?? '',
+        contentText(selected),
         form.variables,
         Object.fromEntries((selected.variables || []).map((v) => [v.name, v.example || ''])),
         selected.parameterFormat === 'positional' ? 'positional' : 'named'

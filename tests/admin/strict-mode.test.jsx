@@ -281,7 +281,7 @@ test('inbox: conversation list, chat, reply and done; StrictMode mount and clean
     channel: 'whatsapp',
     kind: 'template',
     templateKey: 'order_shipped',
-    text: 'Order A-1 is on its way.',
+    text: 'Order *A-1* is on its way.',
     buttons: ['Thanks'],
     attachment: null,
     status: 'failed',
@@ -340,6 +340,8 @@ test('inbox: conversation list, chat, reply and done; StrictMode mount and clean
       const log = document.querySelector('section [role="log"]');
       assert.match(log.textContent, /Order A-1 is on its way\..*Not delivered.*New.*Where is my parcel\?/s);
       assert.equal(log.querySelector('a[href*="message=msg000000001"]').textContent, 'Why?');
+      const bold = [...log.querySelectorAll('span')].find((node) => node.textContent === 'A-1');
+      assert.equal(bold.style.fontWeight, '600', 'WhatsApp markup is shown as WhatsApp shows it');
       assert.equal(document.querySelectorAll('h1').length, 1);
       network.on('POST', `${API}/conversations/ct0000000001/processed`, { data: { processed: 1 } });
       await click(button('Mark as done'));
@@ -419,7 +421,135 @@ test('templates section and template editor: StrictMode mount and clean unmount'
       await click(button('Use Appointment reminder'));
       assert.equal(document.querySelector('input[name="key"]').value, 'appointment_reminder');
       assert.match(document.querySelector('textarea').value, /reminder of your appointment/);
-      assert.equal(document.querySelector('input[name="content.buttons.0.text"]').value, 'Confirm');
+      assert.equal(document.querySelector('input[name="message.answers.options.0.title"]').value, 'Confirm');
+    },
+  });
+});
+
+/** Template for all channels: WhatsApp waits for Meta, SMS has a version of its own. */
+const composition = (overrides = {}) => ({
+  id: 'cmp000000001',
+  key: 'order_shipped',
+  language: 'en',
+  name: 'Order shipped',
+  category: 'UTILITY',
+  message: {
+    text: 'Order {{order_id}} is on its way.',
+    answers: {
+      kind: 'poll',
+      question: 'When does it suit?',
+      options: [
+        { title: 'Morning', payload: 'morning' },
+        { title: 'Evening', payload: 'evening' },
+      ],
+    },
+  },
+  variables: [{ name: 'order_id', required: true, example: 'A-1' }],
+  channels: ['whatsapp', 'telegram', 'sms'],
+  templates: {
+    rcs: null,
+    whatsapp: { id: 'tpl000000001', approvalStatus: 'DRAFT', rejectionReason: null, isActive: true, linked: true },
+    telegram: { id: 'tpl000000002', approvalStatus: 'APPROVED', rejectionReason: null, isActive: true, linked: true },
+    sms: { id: 'tpl000000003', approvalStatus: 'APPROVED', rejectionReason: null, isActive: true, linked: false },
+  },
+  version: 3,
+  isActive: true,
+  sendUrl: 'https://cms.example.test/api/magic-messagegate/messages',
+  ...overrides,
+});
+
+test('template for all channels: state per channel, preview tabs, a save, and no request for an invalid form', async () => {
+  const setup = () => {
+    pageRoutes();
+    network.on('GET', `${API}/templates`, { data: [] });
+    network.on('GET', `${API}/compositions/cmp000000001`, { data: composition() });
+    network.on('GET', `${API}/accounts`, { data: [account()] });
+  };
+  setup();
+  network.on('PUT', `${API}/compositions/cmp000000001`, {
+    data: composition({ version: 4, name: 'Parcel on its way', sendUrl: undefined }),
+  });
+  const result = await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/message/cmp000000001`,
+    permissions: ALL,
+    async whileMounted() {
+      const text = document.body.textContent;
+      assert.equal(document.querySelectorAll('h1').length, 1);
+      assert.match(text, /Ready on 2 of 3 channels/);
+      assert.match(text, /Has a version of its own\./);
+      assert.ok(button('Submit to Meta'));
+      const tabs = () => [...document.querySelectorAll('[role="tab"]')].map((node) => node.textContent);
+      assert.deepEqual(tabs(), ['WhatsApp', 'Telegram', 'SMS'], 'only the chosen channels, in sending order');
+      const tab = (label) => [...document.querySelectorAll('[role="tab"]')].find((n) => n.textContent === label);
+      const panel = () => document.querySelector('[role="tabpanel"][data-state="active"]').textContent;
+      const open = async (label) => {
+        await act(async () => {
+          tab(label).dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0 }));
+          tab(label).focus();
+        });
+        await settle(4, 10);
+      };
+      await open('Telegram');
+      assert.match(panel(), /When does it suit\?.*Poll, one answer/s);
+      await open('SMS');
+      assert.match(panel(), /1 Morning\n2 Evening/);
+      assert.match(panel(), /The answers are numbered/);
+
+      // An emptied name is refused before the request and gets the focus.
+      const setValue = async (name, value) => {
+        const input = document.querySelector(`[name="${name}"]`);
+        const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value');
+        await act(async () => {
+          set.call(input, value);
+          input.dispatchEvent(new window.Event('input', { bubbles: true }));
+        });
+      };
+      await setValue('name', '');
+      await click(button('Save'));
+      assert.equal(document.querySelector('input[name="name"]').getAttribute('aria-invalid'), 'true');
+      await setValue('name', 'Parcel on its way');
+      await click(button('Save'));
+      assert.equal(document.querySelector('h1').textContent, 'Parcel on its way', 'the saved state stays');
+      assert.equal(document.querySelector('input[name="name"]').value, 'Parcel on its way');
+      assert.equal(button('Save').disabled || button('Save').getAttribute('aria-disabled') === 'true', true);
+    },
+    allowLeaks: [TOAST_LISTENER],
+  });
+  assert.equal(live(result.mountCalls, `${API}/compositions/cmp000000001`).length, 1);
+  const saves = mutations(result.calls);
+  assert.equal(saves.length, 1, 'the invalid form sent nothing');
+  const body = JSON.parse(saves[0].body);
+  assert.equal(body.name, 'Parcel on its way');
+  assert.deepEqual(body.channels, ['whatsapp', 'telegram', 'sms']);
+  assert.equal(body.replace, undefined, 'a version of its own is only replaced after a confirmation');
+
+  setup();
+  await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/message/cmp000000001`,
+    permissions: ALL.filter((p) => !/templates\.(manage|submit)/.test(p.action)),
+    async whileMounted() {
+      assert.equal(button('Save'), null);
+      assert.equal(button('Submit to Meta'), null);
+      assert.equal(button('Replace'), null);
+      assert.equal(document.querySelector('[name="message.text"]').disabled, true);
+    },
+  });
+});
+
+test('a template for one channel becomes one for all channels under the same key', async () => {
+  pageRoutes();
+  network.on('GET', `${API}/templates`, { data: [] });
+  network.on('GET', `${API}/templates/tpl000000001`, {
+    data: template({ approvalStatus: 'APPROVED', content: { body: 'Hello {{first_name}}' } }),
+  });
+  await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/new?channel=all&from=tpl000000001`,
+    permissions: ALL,
+    async whileMounted() {
+      assert.equal(document.querySelector('input[name="key"]').value, 'order_shipped');
+      assert.match(document.querySelector('[name="message.text"]').value, /Hello \{\{first_name\}\}/);
+      assert.match(document.body.textContent, /The template for WhatsApp stays as it is/);
+      assert.equal(document.querySelectorAll('[role="tab"]').length, 4);
     },
   });
 });

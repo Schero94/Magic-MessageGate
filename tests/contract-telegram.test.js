@@ -55,6 +55,28 @@ test('telegram contract: every request body uses documented parameters', async (
         ],
       },
     ],
+    [
+      'sendMessage',
+      {
+        text: 'Bestellung A-1 ist unterwegs.',
+        buttons: [
+          { title: 'Verfolgen', url: 'https://shop.example.test/track/A-1' },
+          { title: 'Code kopieren', copy: 'X7K2' },
+        ],
+      },
+    ],
+    [
+      'sendPoll',
+      {
+        kind: 'poll',
+        question: 'Wann passt es?',
+        options: ['Vormittag', 'Nachmittag'],
+        multiple: true,
+        text: 'Hallo <b>Ana</b>',
+        photo: 'https://cms.example.test/f/a.jpg',
+        buttons: [{ title: 'Anfahrt', url: 'https://shop.example.test/map' }],
+      },
+    ],
     ['sendPhoto', { kind: 'photo', url: 'https://cms.example.test/f/a.jpg', caption: 'Rechnung' }],
     ['sendDocument', { kind: 'document', url: 'https://cms.example.test/f/a.pdf', caption: 'Rechnung' }],
   ];
@@ -75,6 +97,46 @@ test('telegram contract: every request body uses documented parameters', async (
   io.answer(200, { ok: true, result: true });
   await telegram.answerCallback({ config, callbackQueryId: '4382bfdwdsb323b2d9', fetchImpl: io.fetchImpl });
   ok(validate(doc, method('answerCallbackQuery'), io.requests[0].json), 'answerCallbackQuery body');
+});
+
+test('telegram contract: a poll reports who voted, and the vote is stored for the message', async () => {
+  const io = capture();
+  io.answer(200, {
+    ok: true,
+    result: {
+      ...sentMessage(8),
+      poll: {
+        id: '5472837465',
+        question: 'Wann passt es?',
+        options: ['Vormittag', 'Nachmittag'].map((text, i) => ({ persistent_id: String(i), text, voter_count: 0 })),
+        total_voter_count: 0,
+        is_closed: false,
+        is_anonymous: false,
+        type: 'regular',
+        allows_multiple_answers: false,
+        allows_revoting: false,
+        members_only: false,
+      },
+    },
+  });
+  const payload = { kind: 'poll', question: 'Wann passt es?', options: ['Vormittag', 'Nachmittag'] };
+  const res = await telegram.send({ config, to: '12345', payload, fetchImpl: io.fetchImpl });
+  const [{ json }] = io.requests;
+  assert.equal(json.is_anonymous, false, 'votes in anonymous polls are never reported to the bot');
+  assert.match(doc.types.Update.properties.poll_answer.description, /non-anonymous poll/);
+  assert.match(method('sendPoll').properties.question.description, /1-300 characters/);
+  assert.equal(res.providerRef, '5472837465', 'PollAnswer names only the poll');
+  ok(validate(doc, type('Message'), JSON.parse(JSON.stringify(sentMessage(8)))), 'sent Message');
+
+  const vote = {
+    poll_id: '5472837465',
+    user: { id: 12345, is_bot: false, first_name: 'Synthetic' },
+    option_ids: [1],
+    option_persistent_ids: ['1'],
+  };
+  ok(validate(doc, type('PollAnswer'), vote), 'PollAnswer');
+  assert.equal(doc.types.PollAnswer.properties.chat, undefined, 'no chat to read');
+  assert.equal(doc.types.PollAnswer.properties.message_id, undefined, 'no message to read');
 });
 
 test('telegram contract: setWebhook uses a documented secret token and update types', async () => {

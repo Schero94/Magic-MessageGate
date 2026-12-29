@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Box, Button, Field, Grid, SingleSelect, SingleSelectOption, TextInput } from '@strapi/design-system';
 import { Feather, Plus, Search } from '@strapi/icons';
 import { useQueryParams } from '@strapi/strapi/admin';
@@ -13,11 +13,12 @@ import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
+import { groupTemplates } from '../../utils/composition.mjs';
 import { TemplateList } from './TemplateList';
 
 /**
- * Template list per channel with approval status and usage. Opening a row
- * edits it.
+ * Template list with approval status and usage. A template for all channels
+ * is one row. Opening a row edits it.
  *
  * @returns {JSX.Element} Templates section.
  */
@@ -31,21 +32,28 @@ export const TemplatesPage = () => {
   const [search, setSearch] = useState(query.search || '');
   const channel = query.channel || 'all';
 
-  const loader = useCallback(() => {
-    const params = {};
-    if (channel !== 'all') params.channel = channel;
-    if (query.search) params.search = query.search;
-    return api.get('/templates', params);
-  }, [api, channel, query.search]);
+  const loader = useCallback(
+    () => api.get('/templates', query.search ? { search: query.search } : {}),
+    [api, query.search]
+  );
   const { data, error, isLoading, reload } = useLoad(loader);
+  // Filtered here, so a template for all channels keeps naming all of them.
+  const rows = useMemo(
+    () => groupTemplates(data || []).filter((r) => channel === 'all' || r.templates.some((v) => v.channel === channel)),
+    [data, channel]
+  );
   const channels = channelLabels(t);
-  const open = (id) => navigate(`/plugins/${PLUGIN_ID}/templates/${id}`);
-  const remove = (tpl) =>
-    act(() => api.del(`/templates/${tpl.id}`), t('templates.delete.done', 'The template was deleted.')).then(reload);
+  const base = `/plugins/${PLUGIN_ID}/templates`;
+  const open = (row) => navigate(row.compositionId ? `${base}/message/${row.compositionId}` : `${base}/${row.id}`);
+  const remove = (row) =>
+    act(
+      () => api.del(row.compositionId ? `/compositions/${row.compositionId}` : `/templates/${row.id}`),
+      t('templates.delete.done', 'The template was deleted.')
+    ).then(reload);
   const filtered = channel !== 'all' || Boolean(query.search);
 
   const create = rbac.templates.manage ? (
-    <Button startIcon={<Plus />} onClick={() => open('new')}>
+    <Button startIcon={<Plus />} onClick={() => navigate(`${base}/new`)}>
       {t('templates.create', 'Create template')}
     </Button>
   ) : null;
@@ -109,7 +117,7 @@ export const TemplatesPage = () => {
         <ErrorState error={error} onRetry={reload} />
       ) : !data ? (
         <LoadingState />
-      ) : data.length === 0 ? (
+      ) : rows.length === 0 ? (
         <EmptyState
           icon={<Feather width="6.4rem" height="6.4rem" aria-hidden />}
           content={
@@ -137,7 +145,7 @@ export const TemplatesPage = () => {
           }
         />
       ) : (
-        <TemplateList templates={data} onOpen={open} onDelete={remove} />
+        <TemplateList rows={rows} onOpen={open} onDelete={remove} />
       )}
     </SectionFrame>
   );

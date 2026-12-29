@@ -25,6 +25,13 @@ const ours = (id, time, extra = {}) => ({
 });
 const ids = (state) => state.items.map((i) => i.id).join(' ');
 
+test('logged WhatsApp texts lose their markup in lists; other channels stay as they are', async () => {
+  const { plainMessage } = await import('../admin/src/utils/inbox.mjs');
+  assert.equal(plainMessage({ channel: 'whatsapp', text: 'Does *Monday* suit _you_?' }), 'Does Monday suit you?');
+  assert.equal(plainMessage({ channel: 'sms', text: '2 * 3 * 4' }), '2 * 3 * 4');
+  assert.equal(plainMessage({ channel: 'whatsapp', text: null }), null);
+});
+
 test('chat: days, groups and the marker above the first unread message', () => {
   const rows = chatRows(
     [

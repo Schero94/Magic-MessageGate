@@ -27,7 +27,7 @@ const CODES = Object.freeze({
   NOT_FOUND: { status: 404, message: 'Not found' },
   FORBIDDEN: { status: 403, message: 'This action needs more permissions' },
   STATE_CHANGED: { status: 409, message: 'The message was changed meanwhile' },
-  CONFIRMATION_REQUIRED: { status: 409, message: 'Confirm the duplicate risk to retry an uncertain message' },
+  CONFIRMATION_REQUIRED: { status: 409, message: 'Confirm that the contact may get the message twice' },
   PAYLOAD_PURGED: { status: 409, message: 'The message content was already removed' },
   LOOKUP_DISABLED: { status: 409, message: 'Number lookup is not configured' },
   LOOKUP_BUDGET_EXCEEDED: { status: 429, message: 'The monthly lookup budget is used up' },
@@ -44,7 +44,8 @@ const CODES = Object.freeze({
   MARKETING_STOPPED: { status: 409, message: 'The contact stopped WhatsApp marketing messages from this business' },
   AUTH_TEMPLATE_FROM_META: {
     status: 409,
-    message: 'WhatsApp authentication templates are created in WhatsApp Manager and imported with a template sync',
+    message:
+      'WhatsApp authentication templates are created in WhatsApp Manager or the Twilio Console and imported with a template sync',
   },
   ATTACHMENT_NOT_FOUND: { status: 404, message: 'The attachment file does not exist' },
   ATTACHMENT_TYPE_NOT_ALLOWED: { status: 400, message: 'This file type cannot be sent' },

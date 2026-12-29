@@ -33,7 +33,19 @@ import { BUTTON_TYPES, LIMITS, RCS_BUTTON_TYPES } from '../../utils/templates.mj
  * @param {(value: string) => void} props.onChange - Change handler.
  * @returns {JSX.Element} Field.
  */
-const TextField = ({ name, label, hint, error, required, value, maxLength, type, placeholder, disabled, onChange }) => (
+export const TextField = ({
+  name,
+  label,
+  hint,
+  error,
+  required,
+  value,
+  maxLength,
+  type,
+  placeholder,
+  disabled,
+  onChange,
+}) => (
   <Field.Root name={name} required={required} error={error} hint={hint}>
     <Field.Label>{label}</Field.Label>
     <TextInput

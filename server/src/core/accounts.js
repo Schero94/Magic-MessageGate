@@ -6,6 +6,7 @@
  * and never leave the server; DTOs only show which secrets are set.
  */
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { z } = require('zod');
 const { T } = require('../store/schema');
 const { PROVIDERS_BY_CHANNEL } = require('../adapters');
@@ -142,6 +143,9 @@ const PROVIDER_CONFIG = Object.freeze({
   },
 });
 
+/** What several accounts of one Twilio login share; the sender differs per channel. */
+const TWILIO_LOGIN = ['accountSid', 'authToken', 'apiKeySid', 'apiKeySecret', 'webhookKeyId', 'webhookKeySecret'];
+
 const baseSchema = z
   .object({
     channel: z.enum(['whatsapp', 'rcs', 'telegram', 'sms']),
@@ -158,15 +162,33 @@ const baseSchema = z
       .strict()
       .default({}),
     config: z.record(z.string(), z.unknown()),
+    // Twilio: id of an account whose login is used, so that SMS, RCS and
+    // WhatsApp need it only once. The server copies it; it is never returned.
+    loginFrom: z.string().max(32).optional(),
   })
   .strict();
 
 /**
- * @param {import('./context').CoreContext} ctx
+ * What can change once an account exists. The defaults are for new accounts
+ * only: zod also fills them in for fields a change leaves out.
  */
+const patchSchema = z
+  .object(
+    Object.fromEntries(
+      ['name', 'isActive', 'isDefault', 'priority', 'limits', 'config'].map((key) => {
+        const field = baseSchema.shape[key];
+        return [key, (field instanceof z.ZodDefault ? field.unwrap() : field).optional()];
+      })
+    )
+  )
+  .strict();
+
 /** Throughput of a WhatsApp Business App number that also uses the Cloud API (coexistence). */
 const COEXISTENCE_PER_SECOND = 20;
 
+/**
+ * @param {import('./context').CoreContext} ctx
+ */
 function createAccounts(ctx) {
   // An unreadable config (changed encryption key) reads as empty: the account
   // shows its secrets as unset and must be re-entered.
@@ -198,6 +220,8 @@ function createAccounts(ctx) {
       secretsSet,
       webhookUrl: webhookUrl(row),
       webhookRegistration: registrationDto(row),
+      ...(row.provider === 'telegram' ? { receivesPolls: receivesPolls(row) } : {}),
+      ...(isTwilioWhatsapp(row) ? { whatsappSender: parseJson(row.webhook_state, null)?.sender ?? null } : {}),
       health: {
         status: row.health_status || 'unknown',
         code: row.health_code || null,
@@ -206,6 +230,70 @@ function createAccounts(ctx) {
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
+  }
+
+  /**
+   * Whether Telegram sends poll votes for this bot. Bots connected before 1.7
+   * registered only messages and button presses; "Test connection" registers
+   * the webhook again. https://core.telegram.org/bots/api#setwebhook
+   *
+   * @param {object} row - Telegram account row.
+   * @returns {boolean}
+   */
+  function receivesPolls(row) {
+    const updates = parseJson(row.webhook_state, null)?.updates;
+    return Array.isArray(updates) && updates.includes('poll_answer');
+  }
+
+  /** @param {object} row @returns {boolean} WhatsApp number at Twilio. */
+  function isTwilioWhatsapp(row) {
+    return row.provider === 'twilio' && row.channel === 'whatsapp';
+  }
+
+  /**
+   * Checks a WhatsApp number at Twilio: whether it exists, is online and
+   * delivers replies to this server. An empty webhook address is filled in,
+   * and so is one of this server that no account answers any more (deleted,
+   * deactivated or another Twilio login). One that belongs to another system
+   * is only reported.
+   *
+   * @param {object} row
+   * @param {object} config - Decrypted config.
+   * @returns {Promise<{status: string|null, webhook: 'ours'|'other'|'none'|'service'|'console'|'unknown', code?: string}>}
+   *   `code` says why the number cannot be used; `service`/`console`: set by the owner at Twilio
+   * @sideeffect May set the webhook address of the number at Twilio; stores the result.
+   */
+  async function checkWhatsappSender(row, config) {
+    const adapter = ctx.adapter('twilio');
+    const call = { config, settings: ctx.config.providers.twilio || {}, fetchImpl: ctx.fetchImpl };
+    const target = webhookUrl(row);
+    const check = async () => {
+      if (!config.from) return { status: null, webhook: 'service' };
+      if (config.from === adapter.WHATSAPP_SANDBOX) return { status: 'SANDBOX', webhook: 'console' };
+      const { ok, sender } = await adapter.whatsappSender({ ...call, number: config.from });
+      // The login works but may not list senders: sending can still work.
+      if (!ok) return { status: null, webhook: 'unknown' };
+      if (!sender) return { status: null, webhook: 'unknown', code: 'TWILIO_63007' };
+      const { status, callbackUrl, statusCallbackUrl, sid } = sender;
+      const prefix = ctx.publicUrl ? `${ctx.apiBase}/webhooks/twilio/` : null;
+      const here = Boolean(callbackUrl && prefix && callbackUrl.startsWith(prefix));
+      // Every working Twilio address of this server accepts WhatsApp messages.
+      const behind = here ? await api.byWebhookPath('twilio', callbackUrl.slice(prefix.length)) : null;
+      const works =
+        Boolean(behind) &&
+        (behind.id === row.id || (Boolean(behind.is_active) && decrypt(behind).accountSid === config.accountSid));
+      let webhook = 'none';
+      if (works) webhook = 'ours';
+      else if (callbackUrl && !here) webhook = 'other';
+      else if (target && checkUrl(target).ok) {
+        const set = await adapter.setSenderWebhook({ ...call, sid, callbackUrl: target, statusCallbackUrl });
+        if (set.ok) webhook = 'ours';
+      }
+      return { status, webhook, ...(status.startsWith('ONLINE') ? {} : { code: 'WHATSAPP_SENDER_OFFLINE' }) };
+    };
+    const sender = await check();
+    await saveWebhookState(row.id, { sender, url: target });
+    return sender;
   }
 
   /**
@@ -416,7 +504,50 @@ function createAccounts(ctx) {
   }
 
   /**
-   * Validates provider config; keeps stored secrets for omitted or masked values.
+   * Whether the provider has the current webhook address, as far as
+   * MessageGate enters it (Telegram, seven.io, WhatsApp numbers at Twilio).
+   * Also true when there is nothing to enter: another provider, an address
+   * the provider cannot reach, or hooks an admin removed.
+   *
+   * @param {object} row
+   * @returns {boolean}
+   */
+  function webhookReady(row) {
+    const target = webhookUrl(row);
+    if (!target?.startsWith('https:')) return true;
+    const state = parseJson(row.webhook_state, null) || {};
+    if (row.provider === 'telegram') return state.url === target;
+    if (!checkUrl(target).ok) return true;
+    if (row.provider === 'seven')
+      return state.status === 'removed' || (state.status === 'registered' && state.targetUrl === target);
+    return !isTwilioWhatsapp(row) || (state.url === target && state.sender?.webhook !== 'none');
+  }
+
+  /**
+   * A definition as `update` would store it, so that it can be compared.
+   *
+   * @param {object} row
+   * @param {object} given - Definition without channel, provider and name.
+   * @param {object} login - Login of another Twilio account.
+   * @returns {object} Patch
+   */
+  function patchOf(row, given, login) {
+    const patch = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
+    if (!given.config && !Object.keys(login).length) return patch;
+    const config = { ...login, ...given.config };
+    const before = decrypt(row);
+    // The two senders are alternatives: naming one takes the place of the other.
+    const senders = row.provider === 'twilio' ? ['from', 'messagingServiceSid'] : [];
+    const named = senders.filter((key) => config[key]);
+    if (named.length === 1) for (const key of senders) if (!config[key]) config[key] = null;
+    // Telegram tells the name of a bot; what somebody typed never replaces it.
+    if (before.botUsername && [undefined, before.botToken].includes(config.botToken)) delete config.botUsername;
+    return { ...patch, config };
+  }
+
+  /**
+   * Validates provider config; keeps stored secrets for omitted or masked
+   * values. `null` removes a value, except one MessageGate generates.
    *
    * @param {string} provider
    * @param {object} incoming
@@ -427,7 +558,11 @@ function createAccounts(ctx) {
     const spec = PROVIDER_CONFIG[provider];
     const merged = { ...previous };
     for (const [key, value] of Object.entries(incoming || {})) {
-      if (value === undefined || value === null) continue;
+      if (value === undefined) continue;
+      if (value === null) {
+        if (!spec.generated[key]) delete merged[key];
+        continue;
+      }
       if (spec.secretKeys.includes(key) && (value === '' || /^\*+$/.test(String(value)))) continue;
       merged[key] = typeof value === 'string' ? value.trim() : value;
     }
@@ -443,9 +578,45 @@ function createAccounts(ctx) {
     return parsed.data;
   }
 
+  /**
+   * Checks what a channel needs beyond the provider's config.
+   *
+   * @param {string} channel
+   * @param {string} provider
+   * @param {object} config
+   * @returns {void}
+   * @throws {MessageGateError} CONFIG_INVALID
+   */
+  function checkSender(channel, provider, config) {
+    // RCS goes through the Messaging Service that holds the RCS sender.
+    if (channel === 'rcs' && !config.messagingServiceSid)
+      throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'messagingServiceSid' });
+    // An SMS sender may be a name, a WhatsApp sender is always a number.
+    if (channel === 'whatsapp' && provider === 'twilio' && config.from && !config.from.startsWith('+'))
+      throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'from' });
+  }
+
+  /**
+   * Login of another Twilio account, for a further channel.
+   *
+   * @param {string} provider
+   * @param {string|undefined} documentId
+   * @returns {Promise<object>}
+   * @throws {MessageGateError} CONFIG_INVALID
+   */
+  async function loginOf(provider, documentId) {
+    if (!documentId) return {};
+    const row = provider === 'twilio' ? await api.getRow(documentId) : null;
+    if (row?.provider !== 'twilio') throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'loginFrom' });
+    const config = decrypt(row);
+    return Object.fromEntries(TWILIO_LOGIN.filter((key) => config[key]).map((key) => [key, config[key]]));
+  }
+
   const api = {
+    receivesPolls,
     PROVIDER_CONFIG,
     toDto,
+    webhookReady,
 
     /**
      * @returns {Promise<object[]>}
@@ -518,13 +689,15 @@ function createAccounts(ctx) {
      * Active accounts for a channel in send order (default first, then priority).
      *
      * @param {string} channel
+     * @param {{inactive?: boolean}} [options] - `inactive`: also deactivated accounts, after the active ones.
      * @returns {Promise<object[]>}
      */
-    async forChannel(channel) {
-      return ctx
+    async forChannel(channel, { inactive = false } = {}) {
+      const rows = await ctx
         .knex(T.accounts)
-        .where({ channel, is_active: true })
+        .where({ channel, ...(inactive ? {} : { is_active: true }) })
         .orderBy([{ column: 'is_default', order: 'desc' }, { column: 'priority' }, { column: 'id' }]);
+      return inactive ? [...rows.filter((r) => r.is_active), ...rows.filter((r) => !r.is_active)] : rows;
     },
 
     /**
@@ -542,11 +715,8 @@ function createAccounts(ctx) {
       if (!PROVIDERS_BY_CHANNEL[data.channel].includes(data.provider)) {
         throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'provider' });
       }
-      const config = buildConfig(data.provider, data.config);
-      // RCS goes through the Messaging Service that holds the RCS sender.
-      if (data.channel === 'rcs' && !config.messagingServiceSid) {
-        throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'messagingServiceSid' });
-      }
+      const config = buildConfig(data.provider, data.config, await loginOf(data.provider, data.loginFrom));
+      checkSender(data.channel, data.provider, config);
       const now = ctx.now();
       const row = {
         document_id: newId(),
@@ -580,10 +750,7 @@ function createAccounts(ctx) {
     async update(documentId, patch) {
       const row = await api.getRow(documentId);
       if (!row) throw new MessageGateError('NOT_FOUND');
-      const partial = baseSchema
-        .partial()
-        .omit({ channel: true, provider: true })
-        .safeParse(patch || {});
+      const partial = patchSchema.safeParse(patch || {});
       if (!partial.success) {
         throw new MessageGateError('CONFIG_INVALID', undefined, {
           field: String(partial.error.issues[0].path[0] ?? ''),
@@ -599,10 +766,15 @@ function createAccounts(ctx) {
       if (data.limits !== undefined) update.limits = JSON.stringify(data.limits);
       if (data.config !== undefined) {
         const config = buildConfig(row.provider, data.config, decrypt(row));
-        if (row.channel === 'rcs' && !config.messagingServiceSid) {
-          throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'messagingServiceSid' });
-        }
+        checkSender(row.channel, row.provider, config);
         update.config_sealed = seal(config, PURPOSE, ctx.encryptionKey);
+        const before = decrypt(row);
+        // The last test says nothing about other credentials.
+        if (!isDeepStrictEqual(config, before))
+          Object.assign(update, { health_status: 'unknown', health_code: null, health_at: null });
+        // seven.io keeps its state: it lists the hooks to remove later.
+        const moved = ['botToken', 'accountSid', 'from', 'messagingServiceSid'].some((k) => config[k] !== before[k]);
+        if (moved && row.provider !== 'seven') update.webhook_state = null;
       }
       await ctx.knex.transaction(async (trx) => {
         if (data.isDefault)
@@ -610,6 +782,35 @@ function createAccounts(ctx) {
         await trx(T.accounts).where('id', row.id).update(update);
       });
       return toDto(await api.getRow(documentId));
+    },
+
+    /**
+     * Creates the account with this channel, provider and name, or changes it
+     * where it differs from the input. What the input leaves out stays as it is.
+     *
+     * @param {object} input - As in `create`.
+     * @returns {Promise<{change: 'created'|'updated'|'unchanged', account: object}>} DTO without secrets.
+     * @throws {MessageGateError} CONFIG_INVALID
+     */
+    async define(input) {
+      const { channel, provider, name, loginFrom, ...given } = input || {};
+      const known = [channel, provider, name].every((value) => typeof value === 'string');
+      const row = known
+        ? await ctx.knex(T.accounts).where({ channel, provider, name: name.trim() }).orderBy('id').first()
+        : null;
+      if (!row) return { change: 'created', account: await api.create(input) };
+      const patch = patchOf(row, given, await loginOf(provider, loginFrom));
+      const parsed = patchSchema.safeParse(patch);
+      const before = { ...toDto(row), config: decrypt(row) };
+      const after = parsed.success && {
+        ...parsed.data,
+        ...(patch.config ? { config: buildConfig(provider, patch.config, before.config) } : {}),
+        ...(patch.limits ? { limits: JSON.parse(JSON.stringify(parsed.data.limits)) } : {}),
+      };
+      // What does not pass the schema is refused by `update`.
+      if (after && Object.entries(after).every(([key, value]) => isDeepStrictEqual(value, before[key])))
+        return { change: 'unchanged', account: toDto(row) };
+      return { change: 'updated', account: await api.update(row.document_id, patch) };
     },
 
     /**
@@ -776,7 +977,8 @@ function createAccounts(ctx) {
      * Calls the provider with the stored credentials and records the health.
      * When the credentials work, the webhook is registered too: Telegram with
      * `setWebhook`, seven.io with its hooks API (`info.webhook` is
-     * `registered`, `failed` or `skipped`, `info.webhookCode` says why).
+     * `registered`, `failed` or `skipped`, `info.webhookCode` says why). For a
+     * WhatsApp number at Twilio `info.sender` tells its state.
      *
      * @param {string} documentId
      * @returns {Promise<{ok: boolean, code: string|null, info: object}>}
@@ -799,6 +1001,15 @@ function createAccounts(ctx) {
           fetchImpl: ctx.fetchImpl,
         });
         result.info.webhook = hook.ok ? 'registered' : 'failed';
+        if (hook.ok) {
+          // Which updates Telegram sends us; polls are only used when votes come back.
+          await ctx
+            .knex(T.accounts)
+            .where('id', row.id)
+            .update({
+              webhook_state: JSON.stringify({ updates: hook.updates || [], url: webhookUrl(row), at: ctx.now() }),
+            });
+        }
         if (result.info.username && result.info.username !== config.botUsername) {
           await ctx
             .knex(T.accounts)
@@ -813,6 +1024,11 @@ function createAccounts(ctx) {
         const hook = await registerSevenHooks(row, config);
         result.info.webhook = hook.status;
         if (hook.code) result.info.webhookCode = hook.code;
+      }
+      if (result.ok && isTwilioWhatsapp(row)) {
+        const sender = await checkWhatsappSender(row, config);
+        result.info.sender = sender;
+        if (sender.code) Object.assign(result, { ok: false, code: sender.code });
       }
       await api.setHealth(row.id, result.ok, result.code);
       return result;

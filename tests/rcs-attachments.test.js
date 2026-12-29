@@ -22,15 +22,18 @@ test.before(async () => {
 test.after(() => fake.close());
 test.beforeEach(() => fake.reset());
 
+/** Order of an installation that saved its settings before 1.7; it stays as it is. */
+const SAVED_BEFORE_1_7 = { defaultChain: ['whatsapp', 'rcs', 'sms'], rules: [] };
+
 /**
  * Scenario plus an RCS account, an RCS template and RCS consent.
  *
  * @param {object} [options]
  * @returns {Promise<object>}
  */
-async function rcsScenario(options = {}) {
+async function rcsScenario({ settings, ...options } = {}) {
   const files = memoryFiles();
-  const core = await scenario(fake, { files, ...options });
+  const core = await scenario(fake, { files, settings: { routing: SAVED_BEFORE_1_7, ...settings }, ...options });
   core.files = files;
   core.rcs = await core.accounts.create({
     channel: 'rcs',
@@ -77,9 +80,9 @@ test('rcs: an RCS account needs the Messaging Service SID of the RCS sender', as
   });
 });
 
-test('rcs: default chain whatsapp → rcs → sms; 131026 falls to RCS, 63036 to SMS; capability is learned', async () => {
+test('rcs: a saved chain whatsapp → rcs → sms keeps its order; 131026 falls to RCS, 63036 to SMS; capability is learned', async () => {
   const core = await rcsScenario();
-  assert.deepEqual(DEFAULTS.routing.defaultChain, ['whatsapp', 'rcs', 'sms']);
+  assert.deepEqual((await core.settings.get()).routing.defaultChain, ['whatsapp', 'rcs', 'sms']);
   fake.queue('meta.send', { status: 400, json: { error: { code: 131026, message: 'x' } } });
   const first = await core.sender.send({ to: PHONE, template: 'order_shipped', language: 'de', variables: core.vars });
   assert.equal(first.channel, 'whatsapp');
@@ -525,6 +528,7 @@ test('settings saved by 1.0 (without the new keys) still load and save', async (
   delete old.inbound;
   delete old.inboundMedia;
   delete old.outgoingWebhook;
+  await core.knex('mg_meta').where('meta_key', 'settings').del();
   await core
     .knex('mg_meta')
     .insert({ meta_key: 'settings', meta_value: JSON.stringify(old), revision: 1, updated_at: 1 });

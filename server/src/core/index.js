@@ -8,6 +8,8 @@ const { createContext } = require('./context');
 const { createSettings } = require('./settings');
 const { createAccounts } = require('./accounts');
 const { createTemplates } = require('./templates');
+const { createTwilioTemplates } = require('./twilio-templates');
+const { createWindowContents } = require('./window-contents');
 const { createContacts } = require('./contacts');
 const { createOutbox } = require('./outbox');
 const { createSender } = require('./sender');
@@ -16,6 +18,9 @@ const { createLookup } = require('./lookup');
 const { createAnalytics } = require('./analytics');
 const { createAttachments } = require('./attachments');
 const { createInbound } = require('./inbound');
+const { createAnswers } = require('./answers');
+const { createCompositions } = require('./compositions');
+const { createAsCode } = require('./as-code');
 const { createHooksOut } = require('./hooks-out');
 const { createMessageLog } = require('./message-log');
 const { ensureSchema } = require('../store/schema');
@@ -45,13 +50,26 @@ function createCore(input) {
   const accounts = createAccounts(ctx);
   const attachments = createAttachments(ctx);
   const templates = createTemplates(ctx, { accounts, attachments });
+  const twilioTemplates = createTwilioTemplates(ctx, { accounts, templates, attachments });
   const contacts = createContacts(ctx);
-  const outbox = createOutbox(ctx, { accounts, contacts });
+  const outbox = createOutbox(ctx, { accounts, contacts, windowContents: createWindowContents(ctx) });
   const lookup = createLookup(ctx, { settings, accounts, contacts });
-  const sender = createSender(ctx, { settings, accounts, templates, contacts, outbox, lookup, attachments });
+  const sender = createSender(ctx, {
+    settings,
+    accounts,
+    templates,
+    twilioTemplates,
+    contacts,
+    outbox,
+    lookup,
+    attachments,
+  });
   outbox.setFailureHandler((row, code) => sender.onFailure(row, code));
+  outbox.setTemplateRefusedHandler((row, code, payload) => twilioTemplates.learn(row, code, payload));
   const inbound = createInbound(ctx, { settings, accounts, contacts, attachments });
-  const webhooks = createWebhooks(ctx, { settings, accounts, templates, contacts, outbox, inbound });
+  const answers = createAnswers(ctx, { settings, contacts, outbox });
+  const webhooks = createWebhooks(ctx, { settings, accounts, templates, contacts, outbox, inbound, answers });
+  const compositions = createCompositions(ctx, { templates });
   const messageLog = createMessageLog(ctx, { outbox, inbound, contacts, accounts });
   const analytics = createAnalytics(ctx);
   hooksOut = createHooksOut(ctx, { settings });
@@ -147,6 +165,8 @@ function createCore(input) {
       };
     }
     const at = ctx.now();
+    // Like a real SMS: "1" is the numbered answer of the last question.
+    const answer = channel === 'sms' && kind === 'text' ? await answers.fromText(contact, input.text, at) : null;
     const row = await inbound.record({
       provider: 'sandbox',
       providerMessageId: String(input.providerMessageId || crypto.randomBytes(12).toString('hex')).slice(0, 120),
@@ -161,10 +181,43 @@ function createCore(input) {
       location: input.location,
       replyMessageDocumentId: input.replyTo,
       at,
+      ...answer,
     });
     if (!row) return { duplicate: true };
+    await outbox.answered(row.reply_to_message_id);
     await contacts.touch(contact.id, 'inbound', at, channel, account?.id ?? null);
     return inbound.get(row.document_id);
+  }
+
+  /**
+   * Hands a template to the provider of an account: WhatsApp to Meta, either
+   * directly or through Twilio, an RCS card to Twilio.
+   *
+   * @param {string} documentId
+   * @param {string} accountId - Account document id.
+   * @returns {Promise<object>} Template DTO
+   * @throws {MessageGateError} NOT_FOUND, NO_ACCOUNT, CONFIG_INVALID, PROVIDER_ERROR
+   */
+  async function submitTemplate(documentId, accountId) {
+    const row = await templates.getRow(documentId);
+    if (row?.channel === 'rcs') return templates.submitToTwilio(documentId, accountId);
+    const account = await accounts.getRow(accountId);
+    if (row?.channel === 'whatsapp' && account?.provider === 'twilio' && account.channel === 'whatsapp')
+      return twilioTemplates.submit(documentId, account);
+    return templates.submitToMeta(documentId, accountId);
+  }
+
+  /**
+   * Reads the templates of a WhatsApp account from its provider.
+   *
+   * @param {string} accountId - Account document id.
+   * @returns {Promise<{updated: number, unknown: number, imported: number}>}
+   * @throws {MessageGateError} NO_ACCOUNT, PROVIDER_ERROR
+   */
+  async function syncTemplates(accountId) {
+    const account = await accounts.getRow(accountId);
+    if (account?.provider === 'twilio' && account.channel === 'whatsapp') return twilioTemplates.sync(account);
+    return templates.syncFromMeta(accountId);
   }
 
   /**
@@ -192,13 +245,20 @@ function createCore(input) {
     await contacts.erase(documentId);
   }
 
+  const asCode = createAsCode(ctx, { settings, accounts, templates, compositions, submitTemplate });
+
   return {
     ctx,
+    asCode,
     exportContact,
     eraseContact,
     settings,
     accounts,
     templates,
+    twilioTemplates,
+    submitTemplate,
+    syncTemplates,
+    compositions,
     contacts,
     outbox,
     messageLog,

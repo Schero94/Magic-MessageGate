@@ -10,13 +10,13 @@
  * middleware in utils/raw-body.js (limit 512 KB, Meta 4 MiB).
  *
  * The per-path rate limit (`rateLimits.webhookPerMinute`) only counts
- * requests that are not a signature-valid Meta POST: Meta delivers every
- * event of a busy number to the same URL (and retries for 7 days after an
- * outage), so a valid burst must not be answered with 429.
+ * requests without a valid signature: a provider delivers every event of a
+ * busy number to the same URL, and Twilio does not repeat a status callback
+ * that was refused, so a valid burst must not be answered with 429. The
+ * signature is checked before any other work.
  */
 const { coreFor } = require('../services');
 const { hit } = require('../store/coordination');
-const signatures = require('../utils/signatures');
 
 const PROVIDERS = new Set(['meta', 'telegram', 'seven', 'twilio']);
 
@@ -75,26 +75,19 @@ module.exports = ({ strapi }) => ({
     const headers = Object.fromEntries(
       Object.entries(ctx.request.headers || {}).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v[0] : v])
     );
-    const signedMeta =
-      provider === 'meta' &&
-      ctx.method === 'POST' &&
-      signatures.verifyMeta(
-        ctx.state.messagegateRaw || Buffer.alloc(0),
-        headers['x-hub-signature-256'],
-        (appConfig || core.accounts.configOf(account)).appSecret
-      );
-    if (!signedMeta) {
+    /** @returns {Promise<boolean>} Whether this URL got too many requests without a valid signature. */
+    const limited = async () => {
       const hits = await hit(core.ctx.knex, `webhook:${appLevel ? 'meta-app' : account.id}`, 60_000, 1, core.ctx.now());
-      if (hits > core.ctx.config.rateLimits.webhookPerMinute) {
-        ctx.status = 429;
-        ctx.body = '';
-        return undefined;
-      }
-    }
+      if (hits <= core.ctx.config.rateLimits.webhookPerMinute) return false;
+      ctx.status = 429;
+      ctx.body = '';
+      return true;
+    };
     const base = core.ctx.publicUrl || ctx.origin;
     const url = `${base}${ctx.originalUrl}`;
 
     try {
+      if (ctx.method !== 'POST' && (await limited())) return undefined;
       if (provider === 'meta' && ctx.method === 'GET') {
         const result = core.webhooks.metaVerify(account, ctx.query || {}, appConfig);
         ctx.status = result.status;
@@ -111,6 +104,7 @@ module.exports = ({ strapi }) => ({
       else if (provider === 'seven')
         result = await core.webhooks.seven(account, { headers, rawBody, body: json, url, method: 'POST' });
       else result = await core.webhooks.twilio(account, { headers, params: form, url, rawBody });
+      if (result.status === 401 && (await limited())) return undefined;
       ctx.status = result.status;
       if (provider === 'twilio' && result.status === 200) {
         // Twilio reads the answer to an inbound message as TwiML; an empty

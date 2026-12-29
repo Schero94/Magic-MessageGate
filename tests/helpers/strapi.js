@@ -12,11 +12,11 @@ const { resetKeyCache } = require('../../server/src/utils/crypto');
 
 /**
  * @param {object} [pluginConfig]
+ * @param {import('knex').Knex} [knex] - Database, a new SQLite file by default.
  * @returns {Promise<object>}
  */
-async function fakeStrapi(pluginConfig = {}) {
+async function fakeStrapi(pluginConfig = {}, knex = sqliteKnex()) {
   resetKeyCache();
-  const knex = sqliteKnex();
   await ensureSchema(knex);
   const logs = [];
   const emitted = [];
@@ -32,6 +32,8 @@ async function fakeStrapi(pluginConfig = {}) {
     },
     eventHub: { emit: (name, payload) => emitted.push({ name, payload }) },
     plugin: () => null,
+    // As in @strapi/core services/auth: the strategy of the caller decides.
+    auth: { verify: async (auth, options) => auth.strategy.verify?.(auth, options) },
     logs,
     emitted,
   };

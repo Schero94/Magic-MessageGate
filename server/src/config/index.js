@@ -24,8 +24,8 @@ const schema = z
       .object({
         enabled: z.boolean().default(true),
         intervalMs: z.number().int().min(250).max(600_000).default(5_000),
-        batchSize: z.number().int().min(1).max(100).default(10),
-        concurrency: z.number().int().min(1).max(20).default(2),
+        batchSize: z.number().int().min(1).max(100).default(25),
+        concurrency: z.number().int().min(1).max(20).default(10),
         leaseMs: z.number().int().min(10_000).max(3_600_000).default(120_000),
       })
       .strict()
@@ -51,7 +51,8 @@ const schema = z
       .prefault({}),
     rateLimits: z
       .object({
-        sendPerMinute: z.number().int().min(1).max(100_000).default(120),
+        sendPerMinute: z.number().int().min(1).max(100_000).default(600),
+        templatesPerMinute: z.number().int().min(1).max(100_000).default(60),
         // Per webhook URL; signature-valid Meta POSTs are not counted.
         webhookPerMinute: z.number().int().min(10).max(1_000_000).default(1_200),
         adminWritePerMinute: z.number().int().min(1).max(10_000).default(60),
@@ -109,7 +110,13 @@ const schema = z
         telegram: z.object({ baseUrl: url.optional(), timeoutMs }).strict().prefault({}),
         seven: z.object({ baseUrl: url.optional(), timeoutMs }).strict().prefault({}),
         twilio: z
-          .object({ baseUrl: url.optional(), lookupBaseUrl: url.optional(), contentBaseUrl: url.optional(), timeoutMs })
+          .object({
+            baseUrl: url.optional(),
+            lookupBaseUrl: url.optional(),
+            contentBaseUrl: url.optional(),
+            messagingBaseUrl: url.optional(),
+            timeoutMs,
+          })
           .strict()
           .prefault({}),
       })

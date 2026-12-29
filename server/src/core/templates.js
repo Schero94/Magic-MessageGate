@@ -4,8 +4,10 @@
  * Message templates per channel and language.
  *
  * WhatsApp templates must be approved by Meta before they can be sent
- * outside the 24-hour window; they start as DRAFT, become PENDING after
- * "Submit to Meta" and follow Meta's status from then on (sync or webhook).
+ * outside the 24-hour window; they start as DRAFT, become PENDING after they
+ * are submitted and follow Meta's status from then on (sync or webhook). An
+ * installation that sends WhatsApp through Twilio gets the approval there
+ * (twilio-templates.js); both can exist side by side (approvals.js).
  * Telegram and SMS templates need no review and are APPROVED on save.
  * RCS templates with plain text (optionally one image/file URL) are APPROVED
  * on save; a rich card with a title or buttons becomes a Twilio Content
@@ -16,6 +18,9 @@ const { T } = require('../store/schema');
 const { MessageGateError } = require('../utils/errors');
 const engine = require('../utils/template-engine');
 const { newId, parseJson } = require('./context');
+const { summary, reviewed } = require('./approvals');
+
+const { numberedAnswers, defaultPrompt } = require('../shared/compose.mjs');
 
 const KEY = /^[a-z][a-z0-9_]{0,119}$/;
 const LANGUAGE = /^[a-z]{2,3}(_[A-Z]{2})?$/;
@@ -30,6 +35,50 @@ const variableDef = z
     required: z.boolean().default(true),
     maxLength: z.number().int().min(1).max(1024).default(256),
   })
+  .strict();
+
+const PAYLOAD = /^[A-Za-z0-9_.:-]{1,64}$/;
+const PHONE = /^\+\d{6,16}$/;
+
+/**
+ * Answers a message offers, set by cross-channel messages: numbered in an
+ * SMS, options of a Telegram poll, rows of a WhatsApp list, and the way back
+ * from "1" to the payload.
+ */
+const answersContent = z
+  .object({
+    kind: z.enum(['buttons', 'list', 'poll']),
+    multiple: z.boolean().optional(),
+    label: z.string().trim().min(1).max(20).optional(),
+    prompt: z.string().max(160).optional(),
+    options: z
+      .array(
+        z
+          .object({
+            title: z.string().trim().min(1).max(40),
+            payload: z.string().regex(PAYLOAD),
+            description: z.string().trim().min(1).max(72).optional(),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(10),
+  })
+  .strict();
+
+/**
+ * @param {object} answers
+ * @param {{language: string}} template
+ * @returns {object} Answers with the instruction for an SMS.
+ */
+const withPrompt = (answers, { language }) => ({
+  ...answers,
+  prompt: answers.prompt || defaultPrompt(language, answers.multiple),
+});
+
+/** File of the media library that belongs to the template. */
+const mediaContent = z
+  .object({ fileId: z.number().int().positive(), format: z.enum(['IMAGE', 'DOCUMENT', 'VIDEO']) })
   .strict();
 
 const whatsappContent = z
@@ -54,10 +103,13 @@ const whatsappContent = z
       .array(
         z
           .object({
-            type: z.enum(['QUICK_REPLY', 'URL', 'COPY_CODE']),
+            type: z.enum(['QUICK_REPLY', 'URL', 'COPY_CODE', 'PHONE_NUMBER']),
             text: z.string().trim().min(1).max(25),
             url: z.string().url().max(2000).startsWith('https://').optional(),
+            phone: z.string().regex(PHONE).optional(),
             variable: z.string().max(60).optional(),
+            // COPY_CODE: fixed code, when it does not come from a variable.
+            value: z.string().trim().min(1).max(15).optional(),
             // QUICK_REPLY: fixed payload returned in the inbound button message.
             payload: z
               .string()
@@ -65,9 +117,14 @@ const whatsappContent = z
               .optional(),
           })
           .strict()
+          .refine((b) => b.type !== 'PHONE_NUMBER' || Boolean(b.phone), {
+            message: 'phone is required for this button type',
+            path: ['phone'],
+          })
       )
       .max(10)
       .optional(),
+    answers: answersContent.optional(),
     // Authentication templates imported from Meta: the OTP button type. Meta
     // presets their text, so they are not built in the editor.
     otp: z
@@ -122,27 +179,58 @@ function authContentFrom(components) {
   return parsed.success && engine.placeholders(parsed.data.body, 'positional').length === 1 ? parsed.data : null;
 }
 
-const textContent = (max) => z.object({ text: z.string().trim().min(1).max(max) }).strict();
+const smsContent = z
+  .object({
+    text: z.string().trim().min(1).max(1600),
+    media: mediaContent.optional(),
+    answers: answersContent.optional(),
+  })
+  .strict();
 
-/** Telegram: text plus optional inline keyboard buttons with fixed callback data. */
+/**
+ * Telegram: text plus optional inline keyboard (callback data, link or copy
+ * button) or a poll with the options of `answers`.
+ */
 const telegramContent = z
   .object({
-    text: z.string().trim().min(1).max(4096),
+    text: z.string().trim().max(4096),
     buttons: z
       .array(
         z
           .object({
+            type: z.enum(['URL', 'COPY']).optional(),
             title: z.string().trim().min(1).max(40),
-            payload: z.string().regex(/^[A-Za-z0-9_.:-]{1,64}$/),
+            payload: z.string().regex(PAYLOAD).optional(),
+            url: z.string().trim().max(2000).optional(),
+            value: z.string().trim().min(1).max(256).optional(),
           })
           .strict()
+          .superRefine((b, issue) => {
+            const field = { URL: 'url', COPY: 'value' }[b.type] || 'payload';
+            if (!b[field]) issue.addIssue({ code: 'custom', message: `${field} is required`, path: [field] });
+          })
       )
-      .max(8)
+      .max(20)
+      .optional(),
+    media: mediaContent.optional(),
+    answers: answersContent.optional(),
+    poll: z
+      .object({ question: z.string().trim().min(1).max(300), multiple: z.boolean().default(false) })
+      .strict()
       .optional(),
   })
-  .strict();
+  .strict()
+  .refine((c) => Boolean(c.text || c.poll), { message: 'text is required', path: ['text'] })
+  .refine((c) => !c.poll || (c.answers?.options.length || 0) >= 2, {
+    message: 'a poll needs two answers',
+    path: ['answers'],
+  });
 
-/** Rich card actions (https://www.twilio.com/docs/content/twiliocard): up to 4 on the card. */
+/**
+ * Rich card actions (https://www.twilio.com/docs/content/twiliocard): up to 11
+ * buttons; on a card with media the first 4 stand on the card, the others
+ * below it as suggestions.
+ */
 const rcsContent = z
   .object({
     text: z.string().trim().min(1).max(1600),
@@ -170,8 +258,10 @@ const rcsContent = z
           })
           .refine((b) => b.type !== 'QUICK_REPLY' || b.title.length <= 20, { message: 'quick reply title ≤ 20' })
       )
-      .max(4)
+      .max(11)
       .optional(),
+    media: mediaContent.optional(),
+    answers: answersContent.optional(),
     contentSid: z
       .string()
       .regex(/^HX[0-9a-f]{32}$/)
@@ -249,7 +339,7 @@ function createTemplates(ctx, deps) {
       settings: ctx.config.providers.meta,
       fetchImpl: ctx.fetchImpl,
     });
-    if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { step: 'upload', code: result.code });
+    if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { step: 'upload', reason: result.code });
     return result.handle;
   }
 
@@ -268,11 +358,12 @@ function createTemplates(ctx, deps) {
       parameterFormat: row.parameter_format,
       content: parseJson(row.content, {}),
       variables: parseJson(row.variables, []),
-      approvalStatus: row.approval_status,
-      rejectionReason: row.rejection_reason || null,
+      ...summary(row),
       providerTemplateId: row.provider_template_id || null,
       version: Number(row.version),
       isActive: Boolean(row.is_active),
+      // Set when the template belongs to a cross-channel message.
+      ...(row.composition_id ? { compositionId: row.composition_id } : {}),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
@@ -283,9 +374,10 @@ function createTemplates(ctx, deps) {
    * labels, examples and limits for known names).
    *
    * @param {object} data
+   * @param {{allVariables?: boolean}} [options] - Keep given variables that this channel does not use.
    * @returns {{content: object, variables: object[]}}
    */
-  function normalise(data) {
+  function normalise(data, { allVariables = false } = {}) {
     const contentSchema =
       data.channel === 'whatsapp'
         ? whatsappContent
@@ -293,7 +385,7 @@ function createTemplates(ctx, deps) {
           ? rcsContent
           : data.channel === 'telegram'
             ? telegramContent
-            : textContent(1600);
+            : smsContent;
     const content = contentSchema.safeParse(data.content);
     if (!content.success) {
       throw new MessageGateError('CONFIG_INVALID', undefined, {
@@ -308,7 +400,53 @@ function createTemplates(ctx, deps) {
     }
     const given = new Map((data.variables || []).map((v) => [v.name, v]));
     const variables = names.map((name) => variableDef.parse({ ...(given.get(name) || {}), name }));
+    // A cross-channel message is sent with one set of variables. Every channel
+    // asks for all of them: a value that only the SMS needs has to be missed
+    // when the message is sent, not when the SMS is the last channel left.
+    if (allVariables)
+      for (const [name, def] of given) if (!names.includes(name)) variables.push(variableDef.parse(def));
     return { content: content.data, variables };
+  }
+
+  /**
+   * Finds the authentication template of a key and language or creates it
+   * from what the provider returned.
+   *
+   * @param {{key: string, language: string, content: object, accountId: number, providerId?: string, status?: string}} input -
+   *   `providerId`, `status`: Meta's template id and status
+   * @returns {Promise<{row: object|null, created: boolean}>} No row: another kind of template has this key, or the name does not fit.
+   */
+  async function ensureAuthentication({ key, language, content, accountId, providerId, status }) {
+    const find = () => ctx.knex(T.templates).where({ channel: 'whatsapp', key, language }).first();
+    const own = (row) => (row?.category === 'AUTHENTICATION' ? row : null);
+    const existing = await find();
+    if (existing) return { row: own(existing), created: false };
+    if (!TEMPLATE_KEY.test(key) || !TEMPLATE_LANGUAGE.test(language)) return { row: null, created: false };
+    const [code] = engine.placeholders(content.body, 'positional');
+    const now = ctx.now();
+    try {
+      await ctx.knex(T.templates).insert({
+        document_id: newId(),
+        key,
+        channel: 'whatsapp',
+        language,
+        name: key.slice(0, 160),
+        category: 'AUTHENTICATION',
+        parameter_format: 'positional',
+        content: JSON.stringify(content),
+        variables: JSON.stringify([variableDef.parse({ name: code, label: 'Code', maxLength: 15 })]),
+        account_id: accountId,
+        provider_template_id: providerId ?? null,
+        approval_status: status ?? 'DRAFT',
+        version: 1,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
+      return { row: await find(), created: true };
+    } catch {
+      return { row: own(await find()), created: false }; // a parallel sync imported it
+    }
   }
 
   /**
@@ -319,42 +457,22 @@ function createTemplates(ctx, deps) {
    * @returns {Promise<boolean>} Whether a template was created.
    */
   async function importAuth(t, account) {
-    const exists = await ctx
-      .knex(T.templates)
-      .where({ channel: 'whatsapp', key: t.name, language: t.language })
-      .first();
-    if (exists) return false;
     const content = authContentFrom(t.components);
     if (!content) return false;
-    const [code] = engine.placeholders(content.body, 'positional');
-    const now = ctx.now();
-    try {
-      await ctx.knex(T.templates).insert({
-        document_id: newId(),
-        key: t.name,
-        channel: 'whatsapp',
-        language: t.language,
-        name: t.name.slice(0, 160),
-        category: 'AUTHENTICATION',
-        parameter_format: 'positional',
-        content: JSON.stringify(content),
-        variables: JSON.stringify([variableDef.parse({ name: code, label: 'Code', maxLength: 15 })]),
-        account_id: account.id,
-        provider_template_id: t.id,
-        approval_status: t.status,
-        version: 1,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      });
-      return true;
-    } catch {
-      return false; // a parallel sync imported it
-    }
+    const { created } = await ensureAuthentication({
+      key: t.name,
+      language: t.language,
+      content,
+      accountId: account.id,
+      providerId: t.id,
+      status: t.status,
+    });
+    return created;
   }
 
   const api = {
     toDto,
+    ensureAuthentication,
 
     /**
      * @param {{channel?: string, status?: string, search?: string}} [filters]
@@ -364,7 +482,6 @@ function createTemplates(ctx, deps) {
     async list(filters = {}, usage) {
       const q = ctx.knex(T.templates).orderBy([{ column: 'channel' }, { column: 'key' }, { column: 'language' }]);
       if (filters.channel) q.where('channel', filters.channel);
-      if (filters.status) q.where('approval_status', filters.status);
       if (filters.search)
         // Key or name. "_" stays a one-character wildcard: escaping it needs
         // an ESCAPE clause that differs between databases, and it only widens the match.
@@ -373,18 +490,20 @@ function createTemplates(ctx, deps) {
           w.whereRaw('LOWER(??) LIKE ?', ['key', `%${term}%`]).orWhereRaw('LOWER(??) LIKE ?', ['name', `%${term}%`]);
         });
       const unused = { sent: 0, replied: 0, lastUsedAt: null };
-      return (await q.limit(500)).map((row) => ({
-        ...toDto(row),
-        ...(usage ? { usage: usage.get(row.id) || unused } : {}),
-      }));
+      const rows = (await q).map((row) => ({ dto: toDto(row), id: row.id }));
+      // The status may come from several providers, so it is compared here.
+      return rows
+        .filter(({ dto }) => !filters.status || dto.approvalStatus === filters.status)
+        .slice(0, 500)
+        .map(({ dto, id }) => ({ ...dto, ...(usage ? { usage: usage.get(id) || unused } : {}) }));
     },
 
     /**
      * @param {string} documentId
      * @returns {Promise<object|null>}
      */
-    async getRow(documentId) {
-      return (await ctx.knex(T.templates).where('document_id', String(documentId).slice(0, 32)).first()) || null;
+    async getRow(documentId, db = ctx.knex) {
+      return (await db(T.templates).where('document_id', String(documentId).slice(0, 32)).first()) || null;
     },
 
     /**
@@ -418,10 +537,30 @@ function createTemplates(ctx, deps) {
     },
 
     /**
+     * Checks a template without storing it.
+     *
      * @param {object} input
+     * @param {{allVariables?: boolean}} [options]
+     * @returns {{data: object, content: object, variables: object[]}}
+     * @throws {MessageGateError} CONFIG_INVALID
+     */
+    check(input, options) {
+      const parsed = templateSchema.safeParse(input);
+      if (!parsed.success) {
+        throw new MessageGateError('CONFIG_INVALID', undefined, {
+          field: String(parsed.error.issues[0].path[0] ?? ''),
+        });
+      }
+      return { data: parsed.data, ...normalise(parsed.data, options) };
+    },
+
+    /**
+     * @param {object} input
+     * @param {{compositionId?: string, db?: import('knex').Knex}} [options] - The cross-channel message this
+     *   template is compiled from, and the transaction it is saved in.
      * @returns {Promise<object>} DTO
      */
-    async create(input) {
+    async create(input, { compositionId, db = ctx.knex } = {}) {
       const parsed = templateSchema.safeParse(input);
       if (!parsed.success) {
         throw new MessageGateError('CONFIG_INVALID', undefined, {
@@ -430,7 +569,7 @@ function createTemplates(ctx, deps) {
       }
       const data = parsed.data;
       if (isWhatsappAuth(data)) throw new MessageGateError('AUTH_TEMPLATE_FROM_META', undefined, { field: 'category' });
-      const { content, variables } = normalise(data);
+      const { content, variables } = normalise(data, { allVariables: Boolean(compositionId) });
       const now = ctx.now();
       const row = {
         document_id: newId(),
@@ -445,29 +584,35 @@ function createTemplates(ctx, deps) {
         approval_status: initialStatus(data.channel, content),
         version: 1,
         is_active: data.isActive,
+        composition_id: compositionId ?? null,
         created_at: now,
         updated_at: now,
       };
       try {
-        await ctx.knex(T.templates).insert(row);
+        await db(T.templates).insert(row);
       } catch {
         throw new MessageGateError('CONFIG_INVALID', 'A template with this key, channel and language exists', {
           field: 'key',
         });
       }
-      return toDto(await api.getRow(row.document_id));
+      return toDto(await api.getRow(row.document_id, db));
     },
 
     /**
-     * Editing an approved WhatsApp template resets it to DRAFT (Meta must
-     * review the new version).
+     * Editing an approved WhatsApp template resets it to DRAFT at every
+     * provider (Meta must review the new version).
+     *
+     * A template of a cross-channel message that is changed on its own
+     * becomes independent: the message no longer overwrites it.
      *
      * @param {string} documentId
      * @param {object} patch
+     * @param {{compositionId?: string, db?: import('knex').Knex}} [options] - Set by the cross-channel message
+     *   itself, with the transaction it is saved in.
      * @returns {Promise<object>}
      */
-    async update(documentId, patch) {
-      const row = await api.getRow(documentId);
+    async update(documentId, patch, { compositionId, db = ctx.knex } = {}) {
+      const row = await api.getRow(documentId, db);
       if (!row) throw new MessageGateError('NOT_FOUND');
       const current = toDto(row);
       const merged = {
@@ -496,7 +641,7 @@ function createTemplates(ctx, deps) {
       ) {
         throw new MessageGateError('AUTH_TEMPLATE_FROM_META', undefined, { field: 'category' });
       }
-      const normalised = normalise(parsed.data);
+      const normalised = normalise(parsed.data, { allVariables: Boolean(compositionId) });
       const { variables } = normalised;
       let { content } = normalised;
       // A changed RCS card no longer matches its Twilio Content template.
@@ -507,7 +652,7 @@ function createTemplates(ctx, deps) {
           delete copy.variableOrder;
           return copy;
         };
-        const sameCard = JSON.stringify(strip(content)) === JSON.stringify(strip(current.content));
+        const sameCard = JSON.stringify(reviewed(strip(content))) === JSON.stringify(reviewed(strip(current.content)));
         const manualSid = content.contentSid && content.contentSid !== current.content.contentSid;
         if (!manualSid) {
           content = sameCard
@@ -521,8 +666,11 @@ function createTemplates(ctx, deps) {
       }
       const contentChanged =
         JSON.stringify(content) !== JSON.stringify(current.content) || parsed.data.category !== current.category;
-      await ctx
-        .knex(T.templates)
+      const needsReview =
+        contentChanged &&
+        (JSON.stringify(reviewed(content)) !== JSON.stringify(reviewed(current.content)) ||
+          parsed.data.category !== current.category);
+      await db(T.templates)
         .where('id', row.id)
         .update({
           name: parsed.data.name,
@@ -534,13 +682,15 @@ function createTemplates(ctx, deps) {
           version: contentChanged ? Number(row.version) + 1 : Number(row.version),
           approval_status:
             row.channel === 'whatsapp'
-              ? contentChanged
+              ? needsReview
                 ? 'DRAFT'
                 : row.approval_status
               : initialStatus(row.channel, content),
+          ...(needsReview ? { approvals: null } : {}),
+          composition_id: compositionId ?? (contentChanged ? null : row.composition_id),
           updated_at: ctx.now(),
         });
-      return toDto(await api.getRow(documentId));
+      return toDto(await api.getRow(documentId, db));
     },
 
     /**
@@ -627,29 +777,36 @@ function createTemplates(ctx, deps) {
       const sample = (name) => dto.variables.find((v) => v.name === name)?.example || 'Sample';
       const card = { body: numbered(c.text) };
       if (c.title) card.title = numbered(c.title);
-      if (c.mediaUrl) card.media = [c.mediaUrl];
+      if (c.media) card.media = [(await deps.attachments.resolve({ fileId: c.media.fileId })).url];
+      else if (c.mediaUrl) card.media = [c.mediaUrl];
       if (c.buttons?.length) {
         card.actions = c.buttons.map((b, i) =>
           b.type === 'URL'
-            ? { type: 'URL', title: b.title, url: b.url }
+            ? { type: 'URL', title: b.title, url: numbered(b.url) }
             : b.type === 'PHONE_NUMBER'
               ? { type: 'PHONE_NUMBER', title: b.title, phone: b.phone }
               : { type: 'QUICK_REPLY', title: b.title, id: b.payload || `btn_${i + 1}` }
         );
       }
+      // Sent as SMS when the Twilio account falls back by itself: answers as numbers, like our own SMS.
+      const text = engine.safeSlice(
+        [c.title && numbered(c.title), numbered(c.text), c.answers && numberedAnswers(withPrompt(c.answers, dto))]
+          .filter(Boolean)
+          .join('\n\n'),
+        1600
+      );
       const result = await ctx.adapter('twilio').createContent({
         config: deps.accounts.configOf(account),
         content: {
           friendlyName: `${dto.key}_${dto.language}_v${dto.version}`.slice(0, 64),
           language: dto.language.split('_')[0],
           variables: Object.fromEntries(order.map((name, i) => [String(i + 1), sample(name)])),
-          card,
-          text: engine.safeSlice(numbered(c.title ? `${c.title}\n\n${c.text}` : c.text), 1600),
+          types: { 'twilio/card': card, 'twilio/text': { body: text } },
         },
         settings: ctx.config.providers.twilio,
         fetchImpl: ctx.fetchImpl,
       });
-      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { code: result.code });
+      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { reason: result.code });
       await ctx
         .knex(T.templates)
         .where('id', row.id)
@@ -721,7 +878,8 @@ function createTemplates(ctx, deps) {
                 ...(names.length ? { example: [b.url.replace(/\{\{[^}]+\}\}/, sample(names[0]))] } : {}),
               };
             }
-            if (b.type === 'COPY_CODE') return { type: 'COPY_CODE', example: sample(b.variable) };
+            if (b.type === 'COPY_CODE') return { type: 'COPY_CODE', example: b.value || sample(b.variable) };
+            if (b.type === 'PHONE_NUMBER') return { type: 'PHONE_NUMBER', text: b.text, phone_number: b.phone };
             return { type: 'QUICK_REPLY', text: b.text };
           }),
         });
@@ -739,7 +897,7 @@ function createTemplates(ctx, deps) {
         settings: ctx.config.providers.meta,
         fetchImpl: ctx.fetchImpl,
       });
-      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { code: result.code });
+      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { reason: result.code });
       await ctx
         .knex(T.templates)
         .where('id', row.id)

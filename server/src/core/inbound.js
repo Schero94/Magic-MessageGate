@@ -128,7 +128,7 @@ function createInbound(ctx, deps) {
         .knex(T.messages)
         .where('document_id', String(input.replyMessageDocumentId).slice(0, 32))
         .first('id');
-      if (row) return { id: row.id, match: 'quoted' };
+      if (row) return { id: row.id, match: input.replyMatch || 'quoted' };
     }
     if (!contact) return null;
     const settings = await deps.settings.get();

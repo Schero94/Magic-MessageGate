@@ -20,6 +20,16 @@
  *   decides the winner (SQLite serialises writers).
  * Every later state change is fenced by the lease token, so a process that
  * lost its lease can never overwrite the result of another one.
+ *
+ * Next channel: `advance_at` says when the next channel of the chain is due.
+ * - A failed message sets it a little ahead and moves on at once; when the
+ *   process dies in between, `advance()` of any process picks the row up.
+ * - An accepted message sets it when the owner chose a time limit and the
+ *   channel reports deliveries. A delivery, a read or an answer clears it.
+ * - `uncertain` never sets it: nobody knows whether that message arrived, so
+ *   another channel could deliver it twice.
+ * The next message has an idempotency key made of this message and its
+ * channel, so running a step twice still sends once.
  */
 const crypto = require('crypto');
 const { T } = require('../store/schema');
@@ -28,9 +38,17 @@ const { seal, tryOpen, logRef, hashValue } = require('../utils/crypto');
 const { MessageGateError } = require('../utils/errors');
 const { newId, parseJson } = require('./context');
 const { sealContent } = require('./message-content');
+const { twilioKey } = require('./approvals');
 
 const PAYLOAD = 'message-payload';
+const ANSWERS = 'message-answers';
 const TERMINAL = new Set(['delivered', 'read', 'failed', 'expired', 'discarded']);
+/** Channels that report a delivery. Telegram and most SMS routes end the chain. */
+const REPORTS_DELIVERY = new Set(['whatsapp', 'rcs']);
+/** How long a process may take to queue the next channel before another one does it. */
+const ADVANCE_LEASE_MS = 30_000;
+/** Early delivery reports are applied within seconds; the rest belongs to other systems. */
+const EARLY_KEEP_MS = 3_600_000;
 const RANK = { queued: 0, uncertain: 1, held: 2, sent: 3, delivered: 4, read: 5 };
 /** Default per-account send rate when the account sets none (Telegram: ~30 messages per second per bot). */
 const DEFAULT_PER_SECOND = Object.freeze({ telegram: 30 });
@@ -39,11 +57,17 @@ const TELEGRAM_PER_CHAT_PER_SECOND = 1;
 
 /**
  * @param {import('./context').CoreContext} ctx
- * @param {{accounts: object, contacts: object}} deps
+ * @param {{accounts: object, contacts: object, windowContents: object}} deps
  */
 function createOutbox(ctx, deps) {
-  /** Called with the failed row when a terminal failure may trigger a fallback. */
-  let onFailure = async () => {};
+  /**
+   * Called with the row that needs its next channel. Resolves to what took
+   * over, to `{ code, skipped }` without an id when no channel could, or to
+   * null when there was nothing to try.
+   */
+  let onFailure = async () => null;
+  let onTemplateRefused = async () => {};
+  let stopped = false;
 
   const token = () => crypto.randomBytes(16).toString('hex');
 
@@ -95,6 +119,10 @@ function createOutbox(ctx, deps) {
       errorCode: row.error_code || null,
       errorHistory: parseJson(row.error_history, []),
       fallbackOf: row.fallback_of ?? null,
+      // Channels passed over for this message, with the reason.
+      skipped: parseJson(row.skipped, []),
+      // When the next channel takes over if no delivery is reported.
+      nextChannelAt: row.advance_at && ['sent', 'held'].includes(row.status) ? Number(row.advance_at) : null,
       source: row.source,
       transactional: Boolean(row.transactional),
       costCategory: row.cost_category || null,
@@ -215,6 +243,110 @@ function createOutbox(ctx, deps) {
   }
 
   /**
+   * @param {object} row
+   * @param {object} account
+   * @param {object} payload
+   * @returns {string|null} Why this account cannot send the message.
+   */
+  const refusal = (row, account, payload) =>
+    row.channel === 'whatsapp'
+      ? (ctx.adapter(account.provider).refuses?.(deps.accounts.configOf(account), payload) ?? null)
+      : null;
+
+  /**
+   * Sends buttons, a link or a list through Twilio, which needs a Content
+   * resource for them. One that was deleted at Twilio is made again once.
+   *
+   * @param {object} config
+   * @param {object} payload
+   * @param {(payload: object) => Promise<object>} send
+   * @returns {Promise<object>} Send result.
+   */
+  async function sendWindowContent(config, payload, send) {
+    let result = null;
+    for (let i = 0; i < 2; i += 1) {
+      const prepared = await deps.windowContents.prepare(config, payload);
+      if (prepared.failed) return prepared.failed;
+      result = await send(prepared.payload);
+      if (result.code !== 'TWILIO_21655') break;
+      await deps.windowContents.forget(config, prepared.shape, prepared.payload.contentSid);
+    }
+    return result;
+  }
+
+  /** @param {object} row @returns {boolean} The chain has another channel. */
+  const hasNext = (row) => parseJson(row.chain, []).length > 0 && !row.advanced_at;
+
+  /**
+   * All messages that took over for a row, in order (RCS → WhatsApp → SMS).
+   *
+   * @param {object} row
+   * @returns {Promise<object[]>} At most one per channel.
+   */
+  async function successors(row) {
+    const list = [];
+    for (let next = row; next && list.length < 5;) {
+      next = await api.fallbackFor(next.id);
+      if (next) list.push(next);
+    }
+    return list;
+  }
+
+  /**
+   * Whether another channel carries the message now, so that sending this
+   * one again could reach the contact twice.
+   *
+   * @param {object} row
+   * @param {object[]} later - From `successors`.
+   * @returns {boolean} Also true when Magic Mail took over at the end, which leaves no message here.
+   */
+  const takenOver = (row, later) =>
+    later.some((next) => !['failed', 'expired', 'discarded'].includes(next.status)) ||
+    Boolean((later.at(-1) || row).advanced_at);
+
+  /**
+   * Hands a message to the next channel and records that this happened, or
+   * why none of the remaining channels could take over.
+   *
+   * @param {object} row
+   * @param {string} code - Why: the error, or NOT_DELIVERED_IN_TIME.
+   * @returns {Promise<void>}
+   */
+  async function next(row, code) {
+    const result = await onFailure(row, code);
+    if (!hasNext(row)) return;
+    const values = { advance_at: null };
+    if (result?.channel) values.advanced_at = ctx.now();
+    if (result?.skipped?.length) values.skipped = JSON.stringify([...parseJson(row.skipped, []), ...result.skipped]);
+    await ctx.knex(T.messages).where('id', row.id).update(values);
+    if (result && !result.channel) await event(row.id, 'no-next-channel', result.code);
+  }
+
+  /**
+   * Applies delivery reports that were faster than the answer to the send
+   * request (the row had no provider id yet).
+   *
+   * @param {string|null} providerMessageId
+   * @returns {Promise<void>}
+   */
+  async function applyEarly(providerMessageId) {
+    if (!providerMessageId) return;
+    const id = String(providerMessageId).slice(0, 128);
+    const rows = await ctx.knex(T.earlyStatuses).where('provider_message_id', id).orderBy('id');
+    for (const row of rows) {
+      const update = {
+        providerMessageId: id,
+        status: row.status,
+        code: row.code,
+        at: Number(row.at),
+        owner: row.owner || null,
+      };
+      await api.applyProviderStatus(update);
+      await ctx.knex(T.earlyStatuses).where('id', row.id).del();
+    }
+  }
+
+  /**
    * Ends a message as failed and runs the failure hook (fallback, suppression).
    *
    * @param {object} row
@@ -232,12 +364,29 @@ function createOutbox(ctx, deps) {
       error_history: pushHistory(row, code),
       lease_token: null,
       lease_until: null,
+      advance_at: hasNext(row) ? now + ADVANCE_LEASE_MS : null,
       ...extra,
     });
     if (!ok) return;
     await event(row.id, 'failed', code, now);
     emit(row, 'failed', code);
-    await onFailure({ ...row, status: 'failed', error_code: code }, code);
+    await next({ ...row, ...extra, status: 'failed', error_code: code }, code);
+  }
+
+  /**
+   * Whether a message may be changed or quoted by a request that a provider
+   * account signed. A webhook address only proves who called, not that the
+   * message it names is theirs.
+   *
+   * @param {object} row - Message row.
+   * @param {string|null|undefined} owner - `twilio:AC…` of the signature; empty: not checked.
+   * @returns {Promise<boolean>} Also true when the account of the message was deleted.
+   */
+  async function belongsTo(row, owner) {
+    if (!owner || !row.account_id) return true;
+    const account = await deps.accounts.getRowById(row.account_id);
+    if (!account) return true;
+    return account.provider === 'twilio' && twilioKey(deps.accounts.configOf(account).accountSid) === owner;
   }
 
   /**
@@ -263,14 +412,22 @@ function createOutbox(ctx, deps) {
       }
       return 'expired';
     }
-    const accounts = await accountsFor(row);
-    if (!accounts.length) {
+    const connected = await accountsFor(row);
+    if (!connected.length) {
       await fail(row, 'NO_ACCOUNT');
       return 'failed';
     }
     const sealed = tryOpen(row.payload_sealed, PAYLOAD, ctx.encryptionKey);
     if (!sealed) {
       await fail(row, row.payload_sealed ? 'PAYLOAD_UNREADABLE' : 'PAYLOAD_PURGED');
+      return 'failed';
+    }
+    // WhatsApp runs through Meta and Twilio, and a template is approved at
+    // each of them separately: only accounts that can carry this one count.
+    const refusals = connected.map((account) => refusal(row, account, sealed.payload));
+    const accounts = connected.filter((_, i) => !refusals[i]);
+    if (!accounts.length) {
+      await fail(row, refusals[0]);
       return 'failed';
     }
 
@@ -300,7 +457,10 @@ function createOutbox(ctx, deps) {
     }
 
     const attempt = Number(row.attempts) + 1;
-    if (!(await fenced(row, { phase: 'dispatching', attempts: attempt }))) return 'lost';
+    // The lease starts anew with the request: the last message of a slow batch
+    // must not run out of time while its provider is still answering.
+    const leaseUntil = ctx.now() + ctx.config.worker.leaseMs;
+    if (!(await fenced(row, { phase: 'dispatching', attempts: attempt, lease_until: leaseUntil }))) return 'lost';
     row.attempts = attempt;
 
     let result = null;
@@ -313,11 +473,11 @@ function createOutbox(ctx, deps) {
         account.provider === 'twilio' && ctx.publicUrl
           ? `${ctx.apiBase}/webhooks/twilio/${account.webhook_path}`
           : undefined;
-      try {
-        result = await adapter.send({
+      const send = (payload) =>
+        adapter.send({
           config,
           to: sealed.to,
-          payload: sealed.payload,
+          payload,
           channel: row.channel,
           messageId: row.document_id,
           notAfter: Number(row.not_after),
@@ -326,6 +486,11 @@ function createOutbox(ctx, deps) {
           settings,
           fetchImpl: ctx.fetchImpl,
         });
+      try {
+        result =
+          row.channel === 'whatsapp' && adapter.needsContent?.(sealed.payload)
+            ? await sendWindowContent(config, sealed.payload, send)
+            : await send(sealed.payload);
       } catch (error) {
         result = {
           outcome: 'ambiguous',
@@ -339,13 +504,28 @@ function createOutbox(ctx, deps) {
         break;
       }
       if (result.accountProblem) await deps.accounts.setHealth(account.id, false, result.code);
+      const templateProblem = Boolean(result.templateProblem) && sealed.payload.kind === 'template';
+      if (templateProblem)
+        await onTemplateRefused({ ...row, account_id: account.id }, result.code, sealed.payload).catch((error) =>
+          ctx.log.warn(`[magic-messagegate] template status not stored: ${error?.code || error?.name || 'Error'}`)
+        );
       // Only move on to the next account when the provider certainly did not
-      // take the message (throttled/unreachable) or the account itself is broken.
-      const tryNext = result.outcome === 'transient' || (result.outcome === 'rejected' && result.accountProblem);
+      // take the message (throttled/unreachable), or the account itself or
+      // its copy of the template is the problem.
+      const tryNext =
+        result.outcome === 'transient' || (result.outcome === 'rejected' && (result.accountProblem || templateProblem));
       if (!tryNext) break;
     }
 
     const done = ctx.now();
+    const accepted = {
+      provider_message_id: result.providerMessageId ? String(result.providerMessageId).slice(0, 128) : null,
+      provider_ref: result.providerRef ? String(result.providerRef).slice(0, 64) : null,
+      advance_at:
+        row.advance_after && REPORTS_DELIVERY.has(row.channel) && hasNext(row)
+          ? done + Number(row.advance_after) * 60_000
+          : null,
+    };
     if (result.outcome === 'accepted' && result.held) {
       // Meta accepted the request but holds the message (template pacing,
       // issue #18): not sent yet, not failed. The status webhook decides.
@@ -353,7 +533,7 @@ function createOutbox(ctx, deps) {
         status: 'held',
         phase: 'done',
         account_id: usedAccount.id,
-        provider_message_id: result.providerMessageId ? String(result.providerMessageId).slice(0, 128) : null,
+        ...accepted,
         error_code: String(result.code || 'HELD').slice(0, 64),
         lease_token: null,
         lease_until: null,
@@ -362,6 +542,7 @@ function createOutbox(ctx, deps) {
         await event(row.id, 'held', result.code, done);
         emit(row, 'held', result.code);
         ctx.log.info(`[magic-messagegate] message ${row.document_id} held by the provider (${result.code})`);
+        await applyEarly(accepted.provider_message_id);
         for (const update of Array.isArray(result.simulated) ? result.simulated : []) {
           await api.applyProviderStatus({
             providerMessageId: result.providerMessageId,
@@ -379,7 +560,7 @@ function createOutbox(ctx, deps) {
         phase: 'done',
         sent_at: done,
         account_id: usedAccount.id,
-        provider_message_id: result.providerMessageId ? String(result.providerMessageId).slice(0, 128) : null,
+        ...accepted,
         error_code: null,
         lease_token: null,
         lease_until: null,
@@ -388,6 +569,7 @@ function createOutbox(ctx, deps) {
         await event(row.id, 'sent', null, done);
         emit(row, 'sent');
         ctx.log.debug(`[magic-messagegate] sent ${row.document_id} via ${usedAccount.provider}`);
+        await applyEarly(accepted.provider_message_id);
         // Sandbox mode: apply the simulated provider statuses through the
         // same path as real webhooks.
         for (const update of Array.isArray(result.simulated) ? result.simulated : []) {
@@ -490,9 +672,14 @@ function createOutbox(ctx, deps) {
     toDto,
     TERMINAL,
 
-    /** @param {(row: object, code: string) => Promise<void>} fn */
+    /** @param {(row: object, code: string) => Promise<object|null>} fn */
     setFailureHandler(fn) {
       onFailure = fn;
+    },
+
+    /** @param {(row: object, code: string, payload: object) => Promise<void>} fn - An account refused its copy of a template. */
+    setTemplateRefusedHandler(fn) {
+      onTemplateRefused = fn;
     },
 
     /**
@@ -518,6 +705,9 @@ function createOutbox(ctx, deps) {
           ctx.encryptionKey
         ),
         content_sealed: sealContent(input.content, ctx.encryptionKey),
+        answers_sealed: input.answers ? seal(input.answers, ANSWERS, ctx.encryptionKey) : null,
+        advance_after: input.advanceAfterMinutes || null,
+        skipped: input.skipped?.length ? JSON.stringify(input.skipped) : null,
         attempts: 0,
         max_attempts: input.maxAttempts ?? ctx.config.retry.delaysMs.length + 1,
         next_attempt_at: now,
@@ -552,6 +742,9 @@ function createOutbox(ctx, deps) {
     /** Decrypted payload (server side only). */
     payloadOf: (row) => tryOpen(row.payload_sealed, PAYLOAD, ctx.encryptionKey),
 
+    /** Answers a message offered: `{ multiple, options: [{ title, payload }] }`, or null. */
+    answersOf: (row) => (row?.answers_sealed ? tryOpen(row.answers_sealed, ANSWERS, ctx.encryptionKey) : null),
+
     claim,
     dispatch,
 
@@ -578,6 +771,96 @@ function createOutbox(ctx, deps) {
       });
       await Promise.all(lanes);
       return { claimed: rows.length, results };
+    },
+
+    /**
+     * Works until nothing is due, so 200 messages do not wait for 20
+     * intervals. Messages deferred by a rate limit are waited for; the run
+     * ends after `maxMs` at the latest and continues with the next interval.
+     *
+     * @param {{maxMs?: number}} [options]
+     * @returns {Promise<number>} Messages handled.
+     */
+    async run({ maxMs = 60_000 } = {}) {
+      const end = Date.now() + maxMs;
+      let handled = 0;
+      stopped = false;
+      while (!stopped && Date.now() < end) {
+        const moved = await api.advance();
+        const { claimed } = await api.tick();
+        handled += claimed;
+        if (claimed || moved) continue;
+        const due = await ctx
+          .knex(T.messages)
+          .where({ status: 'queued', phase: 'queued' })
+          .andWhere('next_attempt_at', '<=', ctx.now() + 1_500)
+          .first('id');
+        if (!due) break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return handled;
+    },
+
+    /** Ends a running `run` after its current batch (shutdown). */
+    stop() {
+      stopped = true;
+    },
+
+    /**
+     * Moves messages to their next channel: failures whose process died
+     * before it could, and accepted messages without a delivery report in
+     * time. Safe to run in every process: a conditional update decides who
+     * handles a row.
+     *
+     * @param {number} [limit]
+     * @returns {Promise<number>} Rows handled by this process.
+     */
+    async advance(limit = 50) {
+      const now = ctx.now();
+      const rows = await ctx.knex(T.messages).where('advance_at', '<=', now).orderBy('advance_at').limit(limit);
+      let handled = 0;
+      for (const row of rows) {
+        const live = ['sent', 'held', 'failed'].includes(row.status);
+        const won = affected(
+          await ctx
+            .knex(T.messages)
+            .where({ id: row.id, status: row.status, advance_at: row.advance_at })
+            .update({ advance_at: live ? now + ADVANCE_LEASE_MS : null })
+        );
+        if (!won || !live) continue;
+        handled += 1;
+        const late = row.status !== 'failed';
+        const code = late ? 'NOT_DELIVERED_IN_TIME' : row.error_code;
+        if (late) await event(row.id, 'not-delivered', null, now);
+        await next(row, code);
+      }
+      return handled;
+    },
+
+    /**
+     * The message that already took over for `messageId`, if any.
+     *
+     * @param {number} messageId
+     * @returns {Promise<object|null>}
+     */
+    async fallbackFor(messageId) {
+      return (await ctx.knex(T.messages).where('fallback_of', messageId).first()) || null;
+    },
+
+    /**
+     * The contact answered a message, so it arrived: no other channel is needed.
+     *
+     * @param {number|null} messageId
+     * @returns {Promise<void>}
+     */
+    async answered(messageId) {
+      if (!messageId) return;
+      await ctx
+        .knex(T.messages)
+        .where('id', messageId)
+        .whereIn('status', ['sent', 'held'])
+        .whereNotNull('advance_at')
+        .update({ advance_at: null });
     },
 
     /**
@@ -640,7 +923,24 @@ function createOutbox(ctx, deps) {
           emit(row, 'expired', 'DEADLINE_PASSED');
         }
       }
+      await ctx
+        .knex(T.earlyStatuses)
+        .where('created_at', '<', now - EARLY_KEEP_MS)
+        .del();
       return { released, uncertain, expired };
+    },
+
+    /**
+     * @param {string} providerMessageId - Message another one quotes.
+     * @param {string} owner - `twilio:AC…` of the request's signature.
+     * @returns {Promise<boolean>} It was sent through this provider account.
+     */
+    async sentThrough(providerMessageId, owner) {
+      const row = await ctx
+        .knex(T.messages)
+        .where('provider_message_id', String(providerMessageId).slice(0, 128))
+        .first();
+      return Boolean(row) && belongsTo(row, owner);
     },
 
     /**
@@ -649,17 +949,39 @@ function createOutbox(ctx, deps) {
      * is ignored. Leaving `held` records a `released` event and clears the
      * hold code.
      *
-     * @param {{providerMessageId: string, status: 'sent'|'delivered'|'read'|'failed', at?: number, code?: string|null}} update
+     * @param {{providerMessageId: string, status: 'sent'|'delivered'|'read'|'failed', at?: number, code?: string|null, owner?: string|null}} update -
+     *   `owner`: provider account that signed the report (see `belongsTo`)
+     * @param {number} [tries] - Attempts when another report changes the message at the same moment.
      * @returns {Promise<object|null>} The updated row or null.
      */
-    async applyProviderStatus(update) {
+    async applyProviderStatus(update, tries = 4) {
       if (!update.providerMessageId) return null;
-      const row = await ctx
-        .knex(T.messages)
-        .where('provider_message_id', String(update.providerMessageId).slice(0, 128))
-        .first();
-      if (!row) return null;
+      const providerId = String(update.providerMessageId).slice(0, 128);
+      const find = () => ctx.knex(T.messages).where('provider_message_id', providerId).first();
       const at = Number(update.at) || ctx.now();
+      let row = await find();
+      if (!row) {
+        // Faster than the answer to our request, or a message of another
+        // system on the same number. Keep it, then look again: the sender
+        // stores the id first and reads the kept reports second.
+        if (!['delivered', 'read', 'failed'].includes(update.status)) return null;
+        const early = {
+          provider_message_id: providerId,
+          status: update.status,
+          code: update.code ? String(update.code).slice(0, 64) : null,
+          owner: update.owner || null,
+          at,
+          created_at: ctx.now(),
+        };
+        await ctx.knex(T.earlyStatuses).insert(early);
+        row = await find();
+        if (!row) return null;
+        await ctx
+          .knex(T.earlyStatuses)
+          .where({ provider_message_id: providerId, status: update.status, owner: early.owner })
+          .del();
+      }
+      if (!(await belongsTo(row, update.owner))) return null;
       const current = row.status;
       if (update.status === 'failed') {
         if (!['sent', 'held', 'uncertain', 'queued'].includes(current)) return row;
@@ -673,14 +995,15 @@ function createOutbox(ctx, deps) {
               failed_at: at,
               error_code: String(update.code || 'PROVIDER_FAILED').slice(0, 64),
               error_history: pushHistory(row, update.code || 'PROVIDER_FAILED'),
+              advance_at: hasNext(row) ? ctx.now() + ADVANCE_LEASE_MS : null,
               updated_at: ctx.now(),
             })
         );
-        if (!ok) return row;
+        if (!ok) return tries > 1 ? api.applyProviderStatus(update, tries - 1) : row;
         await event(row.id, 'failed', update.code, at);
         emit(row, 'failed', update.code);
         const failed = await ctx.knex(T.messages).where('id', row.id).first();
-        await onFailure(failed, update.code || 'PROVIDER_FAILED');
+        await next(failed, update.code || 'PROVIDER_FAILED');
         return failed;
       }
       const target = update.status;
@@ -692,11 +1015,14 @@ function createOutbox(ctx, deps) {
       if (target === 'delivered' || target === 'read') {
         values.delivered_at = row.delivered_at || at;
         values.payload_sealed = null;
+        values.advance_at = null;
         if (!row.sent_at) values.sent_at = at;
       }
       if (target === 'read') values.read_at = at;
       const ok = affected(await ctx.knex(T.messages).where({ id: row.id, status: current }).update(values));
-      if (!ok) return row;
+      // "delivered" and "read" often arrive together: the slower one is
+      // applied to the new state instead of being dropped.
+      if (!ok) return tries > 1 ? api.applyProviderStatus(update, tries - 1) : row;
       if (current === 'held') await event(row.id, 'released', row.error_code, at);
       await event(row.id, target, null, at);
       emit(row, target);
@@ -730,16 +1056,15 @@ function createOutbox(ctx, deps) {
         .knex(T.events)
         .where('message_id', row.id)
         .orderBy([{ column: 'at' }, { column: 'id' }]);
-      const fallbacks = await ctx
-        .knex(T.messages)
-        .where('fallback_of', row.id)
-        .select('document_id', 'channel', 'status');
+      const fallbacks = await successors(row);
       const recipients = await deps.contacts.recipientsByIds([row.contact_id]);
       return {
         ...toDto(row),
         recipient: recipients.get(row.contact_id) || null,
         timeline: events.map((e) => ({ type: e.type, code: e.code || null, at: Number(e.at) })),
         fallbacks: fallbacks.map((f) => ({ id: f.document_id, channel: f.channel, status: f.status })),
+        // Sending again needs a confirmation: the contact may get it twice.
+        takenOver: takenOver(row, fallbacks),
       };
     },
 
@@ -799,13 +1124,16 @@ function createOutbox(ctx, deps) {
      * @param {string} documentId
      * @param {{confirmDuplicateRisk?: boolean}} [options]
      * @returns {Promise<object>} DTO
+     * @throws {MessageGateError} NOT_FOUND, STATE_CHANGED, PAYLOAD_PURGED, DEADLINE_PASSED, and
+     *   CONFIRMATION_REQUIRED when the contact may already have it (outcome unknown, or another channel took over)
      */
     async retry(documentId, { confirmDuplicateRisk = false } = {}) {
       const row = await api.getRow(documentId);
       if (!row) throw new MessageGateError('NOT_FOUND');
       if (!['failed', 'uncertain', 'expired'].includes(row.status)) throw new MessageGateError('STATE_CHANGED');
-      if (row.status === 'uncertain' && !confirmDuplicateRisk) throw new MessageGateError('CONFIRMATION_REQUIRED');
       if (!row.payload_sealed) throw new MessageGateError('PAYLOAD_PURGED');
+      if (!confirmDuplicateRisk && (row.status === 'uncertain' || takenOver(row, await successors(row))))
+        throw new MessageGateError('CONFIRMATION_REQUIRED');
       const now = ctx.now();
       if (row.not_after_fixed && Number(row.not_after) <= now) throw new MessageGateError('DEADLINE_PASSED');
       const notAfter = row.not_after_fixed
@@ -821,6 +1149,7 @@ function createOutbox(ctx, deps) {
             next_attempt_at: now,
             not_after: notAfter,
             max_attempts: Number(row.attempts) + 1,
+            advance_at: null,
             lease_token: null,
             lease_until: null,
             updated_at: now,
@@ -848,10 +1177,15 @@ function createOutbox(ctx, deps) {
       }
       const now = ctx.now();
       const ok = affected(
-        await ctx
-          .knex(T.messages)
-          .where({ id: row.id, status: row.status, phase: row.phase })
-          .update({ status: 'discarded', phase: 'done', payload_sealed: null, content_sealed: null, updated_at: now })
+        await ctx.knex(T.messages).where({ id: row.id, status: row.status, phase: row.phase }).update({
+          status: 'discarded',
+          phase: 'done',
+          payload_sealed: null,
+          content_sealed: null,
+          answers_sealed: null,
+          advance_at: null,
+          updated_at: now,
+        })
       );
       if (!ok) throw new MessageGateError('STATE_CHANGED');
       await event(row.id, 'discarded', null, now);

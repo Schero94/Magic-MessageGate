@@ -5,6 +5,7 @@ import {
   Field,
   Flex,
   Grid,
+  LinkButton,
   SingleSelect,
   SingleSelectOption,
   Textarea,
@@ -14,13 +15,13 @@ import {
 import { Check, Cloud, Message, PaperPlane } from '@strapi/icons';
 import { BackButton, Layouts, Page, useNotification } from '@strapi/strapi/admin';
 import { useIntl } from 'react-intl';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { ApprovalState } from '../../components/ui/ApprovalState';
 import { CopyField } from '../../components/ui/CopyField';
 import { Notice } from '../../components/ui/Notice';
 import { SectionCard } from '../../components/ui/SectionCard';
 import { ErrorState, LoadingState } from '../../components/ui/States';
-import { ApprovalBadge } from '../../components/ui/StatusBadge';
 import { UnsavedBlocker } from '../../components/ui/UnsavedBlocker';
 import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
@@ -32,6 +33,7 @@ import { PLUGIN_ID } from '../../pluginId';
 import { apiError } from '../../utils/apiError';
 import { CHANNELS, channelLabels } from '../../utils/channels';
 import { languageLabel } from '../../utils/languages.mjs';
+import { reasonText } from '../../utils/reasons';
 import { STARTER_KEYS, STARTER_LANGUAGES, starterDraft, starterLanguage } from '../../utils/starters.mjs';
 import {
   HEADER_FORMATS,
@@ -50,6 +52,8 @@ import {
   textFieldOf,
   textLimitOf,
   validateTemplate,
+  submitAccounts,
+  whatsappCopies,
 } from '../../utils/templates.mjs';
 import { SendMessageModal } from '../Messages/SendMessageModal';
 import { BasicsCard } from './BasicsCard';
@@ -57,8 +61,9 @@ import { RcsButtons, TelegramButtons, WhatsAppButtons } from './ButtonFields';
 import { CodeCard } from './CodeCard';
 import { HeaderSampleField } from './HeaderSampleField';
 import { InsertVariable } from './InsertVariable';
+import { AllChannelsEditorPage } from './AllChannelsEditor';
 import { StarterPicker, starterNames } from './StarterPicker';
-import { SubmitAction } from './SubmitAction';
+import { SubmitAction, metaReviewLabels, twilioCardLabels } from './SubmitAction';
 import { TemplatePreview } from './TemplatePreview';
 import { VariablesCard } from './VariablesCard';
 import { VersionsCard } from './VersionsCard';
@@ -94,7 +99,7 @@ const byDefault = (a, b) => Number(b.isDefault) - Number(a.isDefault) || String(
  *
  * @returns {JSX.Element} Editor page.
  */
-export const TemplateEditorPage = () => {
+const OneChannelEditor = () => {
   const t = useT();
   const api = useApi();
   const act = useAction();
@@ -118,7 +123,6 @@ export const TemplateEditorPage = () => {
   const languageParam = STARTER_LANGUAGES.includes(params.get('language'))
     ? params.get('language')
     : starterLanguage(locale);
-  const picking = isNew && !from && starter !== 'blank' && !STARTER_KEYS.includes(starter);
 
   // The template to edit, or the one a copy or a new version starts from.
   const sourceId = isNew ? from : id;
@@ -128,7 +132,7 @@ export const TemplateEditorPage = () => {
   );
   const { data: loaded, error, reload } = useLoad(loader);
   const accountsLoader = useCallback(() => api.get('/accounts'), [api]);
-  const { data: accounts } = useLoad(accountsLoader, { enabled: rbac.accounts.read && !picking });
+  const { data: accounts } = useLoad(accountsLoader, { enabled: rbac.accounts.read });
   const sourceKey = loaded?.key;
   // `id` reloads the list after a new version was created.
   const versionsLoader = useCallback(
@@ -148,9 +152,7 @@ export const TemplateEditorPage = () => {
   // Reset the form when another template or starting point is chosen; done
   // during render as React recommends for state derived from changing input.
   // The mode is part of it: "Add version" starts from the template that is already open.
-  const source = sourceId
-    ? loaded?.id === sourceId && loaded
-    : !picking && `${starter}:${channelParam}:${languageParam}`;
+  const source = sourceId ? loaded?.id === sourceId && loaded : `${starter}:${channelParam}:${languageParam}`;
   const mode = !isNew ? 'edit' : variant ? 'variant' : 'new';
   const [seen, setSeen] = useState({});
   if (source && (source !== seen.source || mode !== seen.mode)) {
@@ -176,7 +178,11 @@ export const TemplateEditorPage = () => {
   }, [createdId, navigate]);
 
   const variables = useMemo(() => (draft ? syncVariables(draft) : []), [draft]);
-  const metaAccounts = (accounts || []).filter((a) => a.provider === 'meta' && a.isActive).sort(byDefault);
+  const waAccounts = (accounts || []).filter((a) => a.channel === 'whatsapp' && a.isActive).sort(byDefault);
+  // Meta and Twilio keep and approve a WhatsApp template separately.
+  const copies = saved?.channel === 'whatsapp' ? whatsappCopies(saved, waAccounts) : [];
+  // An approved or waiting template is handed in again only on purpose, so its account comes last.
+  const reviewAccounts = submitAccounts(copies, waAccounts);
   // RCS and SMS accounts on Twilio share the credentials Content templates need; RCS ones first.
   const twilioAccounts = (accounts || [])
     .filter((a) => a.provider === 'twilio' && a.isActive)
@@ -330,7 +336,6 @@ export const TemplateEditorPage = () => {
     }, 50);
   };
 
-  if (picking) return <StarterPicker channel={channelParam} language={languageParam} />;
   if (error && !loaded) {
     return (
       <Layouts.Content>
@@ -357,6 +362,7 @@ export const TemplateEditorPage = () => {
   const approved = !isNew && saved?.approvalStatus;
   const canTest = rbac.messages.send && saved?.approvalStatus === 'APPROVED' && saved.isActive && !isNew;
   const rcsDraft = !isNew && isRcs && saved?.approvalStatus === 'DRAFT' && rcsNeedsContent(saved);
+  const rejections = copies.filter((copy) => copy.reason);
   const rcsCardChanged = isRcs && !isNew && !sameRcsCard(draft.content, saved?.content);
   const buttonProps = {
     buttons: c.buttons || [],
@@ -367,22 +373,13 @@ export const TemplateEditorPage = () => {
   };
 
   let secondaryAction = null;
-  if (!isNew && isWa && !authFromMeta && rbac.templates.submit && metaAccounts.length)
+  if (!isNew && isWa && !authFromMeta && rbac.templates.submit && reviewAccounts.length)
     secondaryAction = (
       <SubmitAction
-        accounts={metaAccounts}
+        accounts={reviewAccounts}
         disabled={Boolean(dirty)}
         icon={<PaperPlane />}
-        labels={{
-          trigger: t('editor.submit', 'Submit to Meta'),
-          title: t('editor.submit.title', 'Submit this template to Meta for review?'),
-          body: t(
-            'editor.submit.body',
-            'Meta usually decides within minutes, sometimes up to 24 hours. The status updates here by webhook or with "Sync templates".'
-          ),
-          confirm: t('editor.submit.confirm', 'Submit'),
-          account: t('editor.submit.account', 'WhatsApp account'),
-        }}
+        labels={metaReviewLabels(t, copies.length > 1)}
         onSubmit={submit}
       />
     );
@@ -392,16 +389,7 @@ export const TemplateEditorPage = () => {
         accounts={twilioAccounts}
         disabled={Boolean(dirty)}
         icon={<Cloud />}
-        labels={{
-          trigger: t('editor.createTwilio', 'Create on Twilio'),
-          title: t('editor.createTwilio.title', 'Create this card as a Twilio Content template?'),
-          body: t(
-            'editor.createTwilio.body',
-            'Twilio stores the rich card and a text version for phones without RCS. The template can be sent right after.'
-          ),
-          confirm: t('editor.createTwilio.confirm', 'Create'),
-          account: t('editor.createTwilio.account', 'Twilio account'),
-        }}
+        labels={twilioCardLabels(t)}
         onSubmit={submit}
       />
     );
@@ -458,18 +446,33 @@ export const TemplateEditorPage = () => {
             <Notice title={t('editor.auth.title', 'Authentication template from Meta')}>
               {t(
                 'editor.auth.body',
-                'Meta presets the text of authentication templates. Create and change them in WhatsApp Manager, then run "Sync templates" on the WhatsApp account. Send the code as the template variable.'
+                'Meta presets the text of authentication templates. Create and change them in WhatsApp Manager or the Twilio Console, then run "Sync templates" on the WhatsApp account. Send the code as the template variable.'
+              )}
+            </Notice>
+          ) : null}
+          {!isNew && saved?.compositionId ? (
+            <Notice
+              title={t('editor.part.title', 'Part of a template for all channels')}
+              action={
+                <LinkButton tag={NavLink} to={`${BASE}/message/${saved.compositionId}`} variant="secondary" size="S">
+                  {t('editor.part.open', 'Edit for all channels')}
+                </LinkButton>
+              }
+            >
+              {t(
+                'editor.part.body',
+                'A change to the content here turns this channel into a version of its own, which later changes for all channels no longer reach.'
               )}
             </Notice>
           ) : null}
           {approved ? (
             <Flex gap={3} alignItems="center" wrap="wrap">
-              <ApprovalBadge status={saved.approvalStatus} />
+              <ApprovalState status={saved.approvalStatus} copies={copies} />
               {isWa && saved.approvalStatus === 'DRAFT' ? (
                 <Typography variant="pi" textColor="neutral600">
                   {dirty
                     ? t('editor.status.saveFirst', 'Save, then submit to Meta.')
-                    : metaAccounts.length
+                    : waAccounts.length
                       ? t('editor.status.draft', 'Not submitted yet. Meta must approve it before it can be sent.')
                       : t('editor.status.noAccount', 'Connect a WhatsApp account to submit it to Meta.')}
                 </Typography>
@@ -511,11 +514,19 @@ export const TemplateEditorPage = () => {
               {t('editor.test.saveFirst', 'Save first, then send a test.')}
             </Typography>
           ) : null}
-          {saved?.rejectionReason ? (
-            <Notice variant="danger" title={t('editor.rejected', 'Meta rejected this template')}>
-              {saved.rejectionReason}
+          {rejections.map(({ key, name, reason }) => (
+            <Notice
+              key={key}
+              variant="danger"
+              title={
+                rejections.length > 1 || copies.length > 1
+                  ? t('editor.rejected.at', 'Meta rejected this template ({provider})', { provider: name })
+                  : t('editor.rejected', 'Meta rejected this template')
+              }
+            >
+              {reasonText(t, reason) || reason}
             </Notice>
-          ) : null}
+          ))}
 
           <Grid.Root gap={6}>
             <Grid.Item col={7} xs={12} s={12} direction="column" alignItems="stretch">
@@ -753,7 +764,7 @@ export const TemplateEditorPage = () => {
               </Flex>
             </Grid.Item>
             <Grid.Item col={5} xs={12} s={12} direction="column" alignItems="stretch">
-              <Box position="sticky" top={4} width="100%">
+              <Box position="sticky" top={11} width="100%">
                 <SectionCard title={t('editor.preview', 'Preview')}>
                   <TemplatePreview draft={{ ...draft, variables }} />
                 </SectionCard>
@@ -780,6 +791,33 @@ export const TemplateEditorPage = () => {
       ) : null}
     </>
   );
+};
+
+/**
+ * Opens the right editor: the starter picker for a new template, the editor
+ * for all channels (`?channel=all`, the default) or the one for a single
+ * channel.
+ *
+ * @returns {JSX.Element} Page.
+ */
+export const TemplateEditorPage = () => {
+  const { id } = useParams();
+  const [params] = useSearchParams();
+  const { locale } = useIntl();
+  if (id !== 'new') return <OneChannelEditor />;
+  const channel = CHANNELS.includes(params.get('channel')) ? params.get('channel') : 'all';
+  const starter = params.get('starter');
+  const chosen = params.get('from') || params.get('copy') || starter === 'blank' || STARTER_KEYS.includes(starter);
+  if (!chosen)
+    return (
+      <StarterPicker
+        channel={channel}
+        language={STARTER_LANGUAGES.includes(params.get('language')) ? params.get('language') : starterLanguage(locale)}
+      />
+    );
+  // `?from=<id>` without a channel copies a template of one channel.
+  const single = channel !== 'all' || (params.get('from') && params.get('channel') !== 'all');
+  return single ? <OneChannelEditor /> : <AllChannelsEditorPage />;
 };
 
 export default TemplateEditorPage;

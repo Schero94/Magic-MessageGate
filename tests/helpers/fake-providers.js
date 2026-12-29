@@ -7,6 +7,8 @@
  *   /seven/api/...             seven.io (hooks are kept per server, like the real account)
  *   /twilio/2010-04-01/...     Twilio Messaging
  *   /lookup/v2/PhoneNumbers/.. Twilio Lookup v2
+ *   /content/v1/...            Twilio Content API (resources and reviews are kept per server)
+ *   /messaging/v2/...          Twilio WhatsApp senders (`state.senders`)
  *
  * Responses follow the documented shapes. Tests queue special answers with
  * `fake.queue(route, answer)`; an answer is `{status, json, headers}`,
@@ -29,6 +31,12 @@ const ROUTES = [
   ['seven.hooksCreate', 'POST', /^\/seven\/api\/hooks$/],
   ['seven.hooksDelete', 'DELETE', /^\/seven\/api\/hooks$/],
   ['twilio.content', 'POST', /^\/content\/v1\/Content$/],
+  ['twilio.contentDelete', 'DELETE', /^\/content\/v1\/Content\/(HX[0-9a-f]{32})$/],
+  ['twilio.review', 'POST', /^\/content\/v1\/Content\/(HX[0-9a-f]{32})\/ApprovalRequests\/whatsapp$/],
+  ['twilio.reviewStatus', 'GET', /^\/content\/v1\/Content\/(HX[0-9a-f]{32})\/ApprovalRequests$/],
+  ['twilio.contents', 'GET', /^\/content\/v1\/ContentAndApprovals$/],
+  ['twilio.senders', 'GET', /^\/messaging\/v2\/Channels\/Senders$/],
+  ['twilio.senderUpdate', 'POST', /^\/messaging\/v2\/Channels\/Senders\/(XE[0-9a-f]{32})$/],
   [
     'twilio.media',
     'GET',
@@ -45,6 +53,7 @@ const ROUTES = [
   ['meta.register', 'POST', /^\/meta\/v\d+\.\d\/(\d+)\/register$/],
   ['meta.smbSync', 'POST', /^\/meta\/v\d+\.\d\/(\d+)\/smb_app_data$/],
   ['telegram.send', 'POST', /^\/telegram\/bot[^/]+\/sendMessage$/],
+  ['telegram.sendPoll', 'POST', /^\/telegram\/bot[^/]+\/sendPoll$/],
   ['telegram.getMe', 'POST', /^\/telegram\/bot[^/]+\/getMe$/],
   ['telegram.getMe', 'GET', /^\/telegram\/bot[^/]+\/getMe$/],
   ['telegram.setWebhook', 'POST', /^\/telegram\/bot[^/]+\/setWebhook$/],
@@ -68,6 +77,34 @@ const JPEG_WITH_EXIF = Buffer.concat([
   Buffer.from([0xff, 0xda, 0x00, 0x02, 0x11, 0x22]),
   Buffer.from([0xff, 0xd9]),
 ]);
+
+const twilioError = (status, code) => ({
+  status,
+  json: { code, status, message: 'synthetic', more_info: 'synthetic' },
+});
+
+/** Highest `{{n}}` and all numbers used in a Content resource. */
+const placeholders = (types) => new Set([...JSON.stringify(types).matchAll(/\{\{(\d+)\}\}/g)].map((m) => m[1]));
+
+/**
+ * What Twilio checks when a WhatsApp message names a Content resource:
+ * it exists (21655) and every variable has a usable value (21656).
+ *
+ * @param {object} form
+ * @param {Map<string, object>} contents
+ * @returns {object|null} Error answer.
+ */
+function checkContent(form, contents) {
+  if (!form.ContentSid || !String(form.To).startsWith('whatsapp:')) return null;
+  const content = contents.get(form.ContentSid);
+  if (!content) return twilioError(400, 21655);
+  const values = JSON.parse(form.ContentVariables || '{}');
+  const needed = [...placeholders(content.types)].sort();
+  const usable = Object.values(values).every((v) => typeof v === 'string' && v.trim() && !/[\n\t]| {5}/.test(v));
+  return usable && JSON.stringify(Object.keys(values).sort()) === JSON.stringify(needed)
+    ? null
+    : twilioError(400, 21656);
+}
 
 /** Default (successful) answers, shaped like the providers' documentation. */
 const DEFAULTS = {
@@ -112,7 +149,44 @@ const DEFAULTS = {
       },
     };
   },
-  'twilio.content': () => ({ status: 201, json: { sid: `HX${hex(++counter)}` } }),
+  'twilio.content': (req) => {
+    const sid = `HX${hex(++counter)}`;
+    req.state.contents.set(sid, { ...req.json, sid });
+    return { status: 201, json: { ...req.json, sid } };
+  },
+  'twilio.contentDelete': (req) =>
+    req.state.contents.delete(req.match[1]) ? { status: 204, json: undefined } : twilioError(404, 20404),
+  'twilio.review': (req) => {
+    const content = req.state.contents.get(req.match[1]);
+    if (!content) return twilioError(404, 20404);
+    content.approval = { ...req.json, content_type: Object.keys(content.types)[0], status: 'received' };
+    return { status: 201, json: { ...content.approval, rejection_reason: '' } };
+  },
+  'twilio.reviewStatus': (req) => {
+    const content = req.state.contents.get(req.match[1]);
+    if (!content) return twilioError(404, 20404);
+    return { status: 200, json: { sid: content.sid, whatsapp: { rejection_reason: '', ...content.approval } } };
+  },
+  'twilio.contents': (req) => ({
+    status: 200,
+    json: {
+      contents: [...req.state.contents.values()].map(({ approval, ...content }) => ({
+        ...content,
+        approval_requests: approval || { status: 'unsubmitted' },
+      })),
+      meta: { next_page_url: null, key: 'contents' },
+    },
+  }),
+  'twilio.senders': (req) => ({
+    status: 200,
+    json: { senders: req.state.senders, meta: { next_page_url: null, key: 'senders' } },
+  }),
+  'twilio.senderUpdate': (req) => {
+    const sender = req.state.senders.find((x) => x.sid === req.match[1]);
+    if (!sender) return twilioError(404, 20404);
+    sender.webhook = { ...sender.webhook, ...req.json.webhook };
+    return { status: 202, json: sender };
+  },
   'twilio.media': (req) => ({
     status: 302,
     headers: { location: `http://${req.headers.host}/twilio-cdn/${req.match[1]}` },
@@ -151,6 +225,18 @@ const DEFAULTS = {
   'telegram.send': (req) => ({
     status: 200,
     json: { ok: true, result: { message_id: ++counter, chat: { id: Number(req.json?.chat_id) }, date: 1 } },
+  }),
+  'telegram.sendPoll': (req) => ({
+    status: 200,
+    json: {
+      ok: true,
+      result: {
+        message_id: ++counter,
+        chat: { id: Number(req.json?.chat_id), type: 'private' },
+        date: 1,
+        poll: { id: `59000000000${counter}`, question: req.json?.question },
+      },
+    },
   }),
   'telegram.getMe': () => ({
     status: 200,
@@ -194,7 +280,11 @@ const DEFAULTS = {
     const [hook] = req.state.hooks.splice(at, 1);
     return { status: 200, json: { success: true, code: null, id: Number(hook.id), error_message: null } };
   },
-  'twilio.send': () => ({ status: 201, json: { sid: `SM${hex(++counter)}`, status: 'queued' } }),
+  'twilio.send': (req) =>
+    checkContent(req.form, req.state.contents) || {
+      status: 201,
+      json: { sid: `SM${hex(++counter)}`, status: 'queued' },
+    },
   'twilio.account': () => ({ status: 200, json: { status: 'active' } }),
   'twilio.lookup': (req) => ({
     status: 200,
@@ -211,9 +301,10 @@ const DEFAULTS = {
  */
 async function startFakeProviders() {
   const queues = new Map();
+  const handlers = new Map();
   const requests = [];
   const hanging = [];
-  const state = { delayMs: 0, hooks: [], hookSeq: 0 };
+  const state = { delayMs: 0, hooks: [], hookSeq: 0, contents: new Map(), senders: [] };
   const sockets = new Set();
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -249,7 +340,8 @@ async function startFakeProviders() {
         return;
       }
       const queued = queues.get(route);
-      const answer = queued && queued.length ? queued.shift() : DEFAULTS[route](record);
+      const answer =
+        queued && queued.length ? queued.shift() : handlers.get(route)?.(record) || DEFAULTS[route](record);
       if (answer.hang) {
         hanging.push(res);
         return;
@@ -282,6 +374,11 @@ async function startFakeProviders() {
     sockets.add(s);
     s.on('close', () => sockets.delete(s));
   });
+  // Node closes an idle connection after 5 s. A sender on a slow computer may
+  // reuse it at that very moment and gets ECONNRESET, which is an unknown
+  // outcome: the message rightly ends as `uncertain` and is not sent again.
+  // Tests that want this answer with `destroy`; it must not happen by chance.
+  server.keepAliveTimeout = 120_000;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
   return {
@@ -295,6 +392,7 @@ async function startFakeProviders() {
         baseUrl: `${url}/twilio`,
         lookupBaseUrl: `${url}/lookup`,
         contentBaseUrl: `${url}/content`,
+        messagingBaseUrl: `${url}/messaging`,
         timeoutMs: 1500,
       },
     },
@@ -302,6 +400,10 @@ async function startFakeProviders() {
     queue(route, answer) {
       if (!queues.has(route)) queues.set(route, []);
       queues.get(route).push(answer);
+    },
+    /** @param {string} route @param {(request: object) => object|undefined} fn - Answer that depends on the request. */
+    handle(route, fn) {
+      handlers.set(route, fn);
     },
     /** @param {number} ms - Latency for every default answer. */
     setDelay(ms) {
@@ -311,13 +413,19 @@ async function startFakeProviders() {
     hanging,
     /** seven.io hooks registered on this fake account (shape of GET /api/hooks). */
     sevenHooks: state.hooks,
+    /** Content resources at the fake Twilio, by SID; `approval` is the review. */
+    twilioContents: state.contents,
+    twilioSenders: state.senders,
     count: (route) => requests.filter((r) => r.route === route).length,
     of: (route) => requests.filter((r) => r.route === route),
     reset() {
       queues.clear();
+      handlers.clear();
       requests.length = 0;
       state.delayMs = 0;
       state.hooks.length = 0;
+      state.contents.clear();
+      state.senders.length = 0;
     },
     close: () =>
       new Promise((resolve) => {

@@ -267,6 +267,9 @@ test('utils: provider credentials, send form, settings, messages, contacts, form
     discard: false,
     markSent: false,
   });
+  // Another channel took over: sending again needs a confirmation.
+  assert.equal(heldActions({ status: 'failed', hasPayload: true }).retryNeedsConfirm, false);
+  assert.equal(heldActions({ status: 'failed', hasPayload: true, takenOver: true }).retryNeedsConfirm, true);
   // channels.js is an ES module without imports in a CommonJS package.
   const ch = await import(
     `data:text/javascript,${encodeURIComponent(fs.readFileSync(path.join(ADMIN, 'utils/channels.js'), 'utf8'))}`
@@ -299,6 +302,21 @@ test('utils: provider credentials, send form, settings, messages, contacts, form
     outgoingWebhook: { enabled: false, url: null, events: [] },
   };
   assert.deepEqual(s.validateSettings(valid), {});
+  const wait = (minutes) =>
+    s.validateSettings({ ...valid, routing: { ...valid.routing, nextChannelAfterMinutes: minutes } });
+  assert.deepEqual([wait(0), wait(1440)], [{}, {}]);
+  assert.equal(wait(-1)['routing.nextChannelAfterMinutes'], 'range');
+  assert.equal(wait(1441)['routing.nextChannelAfterMinutes'], 'range');
+  // SMS keeps its place behind the messengers, email behind everything.
+  assert.deepEqual(s.smsLast(['sms', 'email', 'whatsapp', 'rcs']), ['whatsapp', 'rcs', 'sms', 'email']);
+  assert.equal(s.isSmsLast(['whatsapp', 'sms', 'telegram']), false, 'an order an older version saved');
+  assert.equal(s.isSmsLast(['whatsapp', 'telegram']), true);
+  const chain = ['rcs', 'whatsapp', 'sms'];
+  assert.deepEqual(
+    [s.canMove(chain, 0, -1), s.canMove(chain, 0, 1), s.canMove(chain, 1, 1), s.canMove(chain, 2, -1)],
+    [false, true, false, false]
+  );
+  assert.deepEqual(s.newRule().chain, ['rcs', 'whatsapp', 'telegram', 'sms']);
   assert.equal(
     s.validateSettings({ ...valid, outgoingWebhook: { enabled: true, url: null, events: [] } })['outgoingWebhook.url'],
     'required'

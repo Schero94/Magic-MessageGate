@@ -1,6 +1,7 @@
 /**
  * Inbox helpers (pure, testable without a bundler).
  */
+import { plainText } from '../../../server/src/shared/compose.mjs';
 
 /** Reply limit of the send API (`text` max 4096 characters). */
 export const REPLY_MAX_LENGTH = 4096;
@@ -44,6 +45,15 @@ export function excerpt(text, max = 100) {
   const space = cut.lastIndexOf(' ');
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
+
+/**
+ * Text of a logged message without WhatsApp's `*bold*` markup, for lists and
+ * short previews.
+ *
+ * @param {{ text?: string | null, channel: string }} message - Logged message.
+ * @returns {string | null | undefined} Text.
+ */
+export const plainMessage = ({ text, channel }) => (text && channel === 'whatsapp' ? plainText(text) : text);
 
 /**
  * Duration in seconds as `m:ss` (voice notes) or `h:mm:ss`.

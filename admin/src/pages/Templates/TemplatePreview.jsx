@@ -1,32 +1,45 @@
 import { Box, Divider, Flex, Typography } from '@strapi/design-system';
-import { Duplicate, ExternalLink, File, Image, Phone, Play } from '@strapi/icons';
+import { BulletList, CheckCircleEmpty, Duplicate, ExternalLink, File, Image, Phone, Play } from '@strapi/icons';
+import { Fragment } from 'react';
 
+import { passageStyle } from '../../components/ui/FormattedText';
 import { useT } from '../../hooks/useT';
-import { previewParts, rcsFallbackText, renderText, smsSegments } from '../../utils/templatePreview.mjs';
+import {
+  previewParts,
+  rcsFallbackText,
+  renderText,
+  richParts,
+  smsSegments,
+  smsText,
+} from '../../utils/templatePreview.mjs';
 
 /**
- * Text with placeholders highlighted: filled values in bold, missing ones
- * as `{{name}}` in the primary colour.
+ * Text as the channel formats it, with placeholders highlighted: filled
+ * values in bold, missing ones as `{{name}}` in the primary colour.
  *
- * @param {{ text: string, values: object, examples: object, format: string, variant?: string }} props - Props.
+ * @param {{ text: string, channel?: string, values: object, examples: object, format: string, variant?: string }} props - Props; `channel` decides which markup counts.
  * @returns {JSX.Element} Text.
  */
-const Highlighted = ({ text, values, examples, format, variant = 'omega' }) => (
+const Highlighted = ({ text, channel, values, examples, format, variant = 'omega' }) => (
   <Typography variant={variant} textColor="neutral800" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-    {previewParts(text, values, examples, format).map((part, index) =>
-      part.variable ? (
-        <Typography
-          key={index}
-          variant={variant}
-          fontWeight="bold"
-          textColor={part.filled ? 'neutral800' : 'primary600'}
-        >
-          {part.text}
-        </Typography>
-      ) : (
-        <span key={index}>{part.text}</span>
-      )
-    )}
+    {richParts(text, channel).map((passage, i) => (
+      <span key={i} style={passageStyle(passage)}>
+        {previewParts(passage.text, values, examples, format).map((part, index) =>
+          part.variable ? (
+            <Typography
+              key={index}
+              variant={variant}
+              fontWeight="bold"
+              textColor={part.filled ? 'neutral800' : 'primary600'}
+            >
+              {part.text}
+            </Typography>
+          ) : (
+            <Fragment key={index}>{part.text}</Fragment>
+          )
+        )}
+      </span>
+    ))}
   </Typography>
 );
 
@@ -70,7 +83,7 @@ const hostOf = (url) => {
 };
 
 const MEDIA_ICON = { IMAGE: Image, DOCUMENT: File, VIDEO: Play };
-const BUTTON_ICON = { URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Duplicate };
+const BUTTON_ICON = { URL: ExternalLink, PHONE_NUMBER: Phone, COPY_CODE: Duplicate, COPY: Duplicate, MORE: BulletList };
 
 /**
  * Message buttons stacked under the text, separated by dividers (WhatsApp
@@ -95,6 +108,48 @@ const ButtonRows = ({ buttons }) => (
         </Box>
       );
     })}
+  </Flex>
+);
+
+/**
+ * WhatsApp shows at most three buttons; with more, the first two and a
+ * button that opens the rest.
+ * https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/components
+ *
+ * @param {Array<{type?: string, label: string}>} buttons - All buttons.
+ * @param {string} more - Label of the button that opens the rest.
+ * @returns {Array<{type?: string, label: string}>} Visible buttons.
+ */
+const whatsappButtons = (buttons, more) =>
+  buttons.length > 3 ? [...buttons.slice(0, 2), { type: 'MORE', label: more }] : buttons;
+
+/**
+ * Native Telegram poll: question and options with a round mark (one answer)
+ * or a square one (several answers).
+ *
+ * @param {{ question: JSX.Element, options: Array<{title: string}>, multiple: boolean, label: string, untitled: string }} props - Poll; `label` names its kind, `untitled` stands for an empty option.
+ * @returns {JSX.Element} Poll.
+ */
+const Poll = ({ question, options, multiple, label, untitled }) => (
+  <Flex direction="column" alignItems="stretch" gap={2}>
+    {question}
+    <Typography variant="pi" textColor="neutral600">
+      {label}
+    </Typography>
+    <Flex tag="ul" direction="column" alignItems="stretch" gap={2}>
+      {options.map((option, index) => (
+        <Flex tag="li" key={index} gap={2} alignItems="center">
+          {multiple ? (
+            <Box width="1.6rem" height="1.6rem" shrink={0} borderColor="neutral500" borderRadius="0.4rem" aria-hidden />
+          ) : (
+            <CheckCircleEmpty fill="neutral500" aria-hidden />
+          )}
+          <Typography textColor="neutral800" style={{ overflowWrap: 'anywhere' }}>
+            {option.title || untitled}
+          </Typography>
+        </Flex>
+      ))}
+    </Flex>
   </Flex>
 );
 
@@ -163,14 +218,14 @@ const SmsInfo = ({ info }) => {
  * Live preview of a template draft as the recipient sees it: a WhatsApp
  * message with header, body, footer and buttons, an RCS rich card with
  * image, title, text and suggestion chips (plus the SMS fallback Twilio sends
- * to phones without RCS), a Telegram message with its inline keyboard, or an
- * SMS with its segment count. Uses DS colour tokens only, so it follows the
- * admin theme.
+ * to phones without RCS), a Telegram message with its inline keyboard or
+ * poll, or an SMS with numbered answers and its segment count. Uses DS colour
+ * tokens only, so it follows the admin theme.
  *
- * @param {{ draft: object, values?: Record<string, string> }} props - Draft and test values.
+ * @param {{ draft: object, values?: Record<string, string>, rcsFallback?: boolean }} props - Draft, test values, and whether to show Twilio's own SMS version of an RCS card.
  * @returns {JSX.Element} Preview.
  */
-export const TemplatePreview = ({ draft, values = {} }) => {
+export const TemplatePreview = ({ draft, values = {}, rcsFallback: withFallback = true }) => {
   const t = useT();
   const examples = Object.fromEntries((draft.variables || []).map((v) => [v.name, v.example || '']));
   const format = draft.parameterFormat === 'positional' ? 'positional' : 'named';
@@ -180,12 +235,19 @@ export const TemplatePreview = ({ draft, values = {} }) => {
   const MediaIcon = header ? MEDIA_ICON[header.format] : null;
   const empty = t('editor.preview.empty', 'Your message appears here.');
   const untitled = t('editor.button.untitled', 'Button');
-  const sms = channel === 'sms' ? smsSegments(renderText(c.text, values, examples, format)) : null;
+  const sms = channel === 'sms' ? smsSegments(renderText(smsText(c), values, examples, format)) : null;
   const rcsFallback =
-    channel === 'rcs' && String(c.text || '').trim()
+    withFallback && channel === 'rcs' && String(c.text || '').trim()
       ? renderText(rcsFallbackText(c), values, examples, format).slice(0, 1600)
       : null;
   const mediaHost = channel === 'rcs' && c.mediaUrl ? hostOf(c.mediaUrl) : null;
+  const text = { values, examples, format, channel };
+  const libraryFile = c.media ? (
+    <MediaPlaceholder
+      icon={MEDIA_ICON[c.media.format] || File}
+      label={t('editor.preview.libraryFile', 'File {id} from the media library', { id: c.media.fileId })}
+    />
+  ) : null;
 
   return (
     <Flex direction="column" alignItems="stretch" gap={3}>
@@ -201,9 +263,7 @@ export const TemplatePreview = ({ draft, values = {} }) => {
           <Flex direction="column" alignItems="stretch" gap={2}>
             {channel === 'whatsapp' ? (
               <>
-                {header?.format === 'TEXT' ? (
-                  <Highlighted text={header.text} values={values} examples={examples} format={format} variant="delta" />
-                ) : null}
+                {header?.format === 'TEXT' ? <Highlighted {...text} text={header.text} variant="delta" /> : null}
                 {MediaIcon ? (
                   <MediaPlaceholder
                     icon={MediaIcon}
@@ -216,18 +276,24 @@ export const TemplatePreview = ({ draft, values = {} }) => {
                     }
                   />
                 ) : null}
-                <Highlighted text={c.body || empty} values={values} examples={examples} format={format} />
+                <Highlighted {...text} text={c.body || empty} />
                 {c.footer ? (
                   <Typography variant="pi" textColor="neutral600">
                     {c.footer}
                   </Typography>
                 ) : null}
                 {c.buttons?.length ? (
-                  <ButtonRows buttons={c.buttons.map((b) => ({ type: b.type, label: b.text || untitled }))} />
+                  <ButtonRows
+                    buttons={whatsappButtons(
+                      c.buttons.map((b) => ({ type: b.type, label: b.text || untitled })),
+                      t('editor.preview.allOptions', 'See all options')
+                    )}
+                  />
                 ) : null}
               </>
             ) : channel === 'rcs' ? (
               <>
+                {libraryFile}
                 {c.mediaUrl ? (
                   <MediaPlaceholder
                     icon={Image}
@@ -238,10 +304,8 @@ export const TemplatePreview = ({ draft, values = {} }) => {
                     }
                   />
                 ) : null}
-                {String(c.title || '').trim() ? (
-                  <Highlighted text={c.title} values={values} examples={examples} format={format} variant="delta" />
-                ) : null}
-                <Highlighted text={c.text || empty} values={values} examples={examples} format={format} />
+                {String(c.title || '').trim() ? <Highlighted {...text} text={c.title} variant="delta" /> : null}
+                <Highlighted {...text} text={c.text || empty} />
                 {c.buttons?.length ? (
                   <Box paddingTop={1}>
                     <Chips buttons={c.buttons.map((b) => ({ type: b.type, label: b.title || untitled }))} />
@@ -250,9 +314,32 @@ export const TemplatePreview = ({ draft, values = {} }) => {
               </>
             ) : (
               <>
-                <Highlighted text={c.text || empty} values={values} examples={examples} format={format} />
+                {libraryFile}
+                {channel === 'sms' || c.text || !c.poll ? (
+                  <Highlighted {...text} text={(channel === 'sms' ? smsText(c) : c.text) || empty} />
+                ) : null}
+                {c.poll ? (
+                  <Poll
+                    question={
+                      <Highlighted
+                        {...text}
+                        channel={undefined}
+                        text={c.poll.question || t('editor.preview.question', 'Your question')}
+                        variant="delta"
+                      />
+                    }
+                    options={c.answers.options}
+                    multiple={c.poll.multiple}
+                    untitled={untitled}
+                    label={
+                      c.poll.multiple
+                        ? t('editor.preview.pollMultiple', 'Poll, several answers')
+                        : t('editor.preview.poll', 'Poll, one answer')
+                    }
+                  />
+                ) : null}
                 {channel === 'telegram' && c.buttons?.length ? (
-                  <ButtonRows buttons={c.buttons.map((b) => ({ label: b.title || untitled }))} />
+                  <ButtonRows buttons={c.buttons.map((b) => ({ type: b.type, label: b.title || untitled }))} />
                 ) : null}
               </>
             )}

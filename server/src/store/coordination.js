@@ -85,8 +85,11 @@ async function claimOnce(knex, provider, eventKey, now = Date.now()) {
   try {
     await knex(T.receipts).insert({ event_key: key, provider, received_at: now });
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // Only a stored key means "seen before". Any other error has to reach the
+    // provider, which then sends the event again.
+    if (await knex(T.receipts).where('event_key', key).first('event_key')) return false;
+    throw error;
   }
 }
 
@@ -121,11 +124,23 @@ async function hit(knex, key, windowMs, amount = 1, now = Date.now()) {
     await knex(T.counters).insert({ counter_key: counterKey, hits: amount, expires_at: now + windowMs });
     return amount;
   } catch {
-    await knex(T.counters)
-      .where('counter_key', counterKey)
-      .update({ hits: knex.raw('hits + ?', [amount]) });
-    const row = await knex(T.counters).where('counter_key', counterKey).first('hits');
-    return Number(row?.hits || amount);
+    // Every caller needs its own count. Read back in a second statement,
+    // hits that arrive together would all see the final one, and free slots
+    // of a rate limit would be lost.
+    const add = (db) =>
+      db(T.counters)
+        .where('counter_key', counterKey)
+        .update({ hits: knex.raw('hits + ?', [amount]) });
+    if (dialectOf(knex) !== 'mysql') {
+      const [row] = await add(knex).returning('hits');
+      return Number(row?.hits || amount);
+    }
+    // MySQL has no RETURNING; the row stays locked until the transaction ends.
+    return knex.transaction(async (trx) => {
+      await add(trx);
+      const row = await trx(T.counters).where('counter_key', counterKey).first('hits');
+      return Number(row?.hits || amount);
+    });
   }
 }
 

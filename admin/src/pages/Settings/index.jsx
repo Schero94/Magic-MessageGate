@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import {
+  Accordion,
   Box,
   Button,
   Field,
@@ -30,6 +31,7 @@ import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { ToneBadge } from '../../components/ui/StatusBadge';
 import { useT } from '../../hooks/useT';
 import { apiError } from '../../utils/apiError';
+import { channelLabels } from '../../utils/channels';
 import { BOUNDS, HOOK_EVENTS, newRule, validateSettings } from '../../utils/settings.mjs';
 import { ChainEditor } from './ChainEditor';
 
@@ -47,6 +49,62 @@ const setPath = (obj, path, value) => {
   const [head, ...rest] = path.split('.');
   if (!rest.length) return { ...obj, [head]: value };
   return { ...obj, [head]: setPath(obj[head] || {}, rest.join('.'), value) };
+};
+
+/**
+ * What is known before a message is sent, per channel. Read 2026-12-29:
+ * Twilio reports a number without RCS after the attempt (error 63036),
+ * WhatsApp as well (131026), a Telegram bot can only write to people who
+ * started it (https://core.telegram.org/bots/faq).
+ *
+ * @returns {JSX.Element} Collapsed explanation.
+ */
+const ReachHelp = () => {
+  const t = useT();
+  const channels = channelLabels(t);
+  const lines = {
+    rcs: t(
+      'settings.reach.rcs',
+      'No check in advance. If the phone cannot receive RCS, Twilio reports it after the attempt; the number is then skipped for 72 hours.'
+    ),
+    whatsapp: t(
+      'settings.reach.whatsapp',
+      'No check in advance: WhatsApp offers none. A number without WhatsApp shows after the attempt and is then skipped for 30 days or until the contact writes.'
+    ),
+    telegram: t(
+      'settings.reach.telegram',
+      'Known in advance: a bot reaches only contacts who started it. Others are skipped. Telegram never reports a delivery, so an accepted message counts as final.'
+    ),
+    sms: t(
+      'settings.reach.sms',
+      'Reaches every mobile phone, but every part costs money. With a number check, landlines and inactive numbers are skipped.'
+    ),
+  };
+  return (
+    <Accordion.Root>
+      <Accordion.Item value="reach">
+        <Accordion.Header>
+          <Accordion.Trigger>
+            {t('settings.reach', 'How MessageGate knows whether a channel reaches the contact')}
+          </Accordion.Trigger>
+        </Accordion.Header>
+        <Accordion.Content>
+          <Flex tag="dl" direction="column" alignItems="stretch" gap={3} padding={4}>
+            {Object.entries(lines).map(([channel, text]) => (
+              <Box key={channel}>
+                <Typography tag="dt" fontWeight="semiBold" textColor="neutral800">
+                  {channels[channel]}
+                </Typography>
+                <Typography tag="dd" textColor="neutral700" style={{ margin: 0 }}>
+                  {text}
+                </Typography>
+              </Box>
+            ))}
+          </Flex>
+        </Accordion.Content>
+      </Accordion.Item>
+    </Accordion.Root>
+  );
 };
 
 /**
@@ -106,6 +164,7 @@ export const SettingsPage = () => {
     invalid: t('settings.error.country', 'Use a two-letter country code like DE.'),
     emptyChain: t('settings.error.chain', 'Add at least one channel.'),
     duplicate: t('settings.error.duplicate', 'Two rules have the same id.'),
+    smsLast: t('settings.error.smsLast', 'SMS has to come after the other channels.'),
     https: t('settings.error.https', 'Use a public https address.'),
   };
 
@@ -136,7 +195,8 @@ export const SettingsPage = () => {
     } catch (err) {
       const { code, details } = apiError(err);
       if (code === 'STATE_CHANGED') reload();
-      if (code === 'CONFIG_INVALID' && details.path) setErrors({ [details.path]: messages.required });
+      if (code === 'CONFIG_INVALID' && details.path)
+        setErrors({ [details.path]: details.reason === 'sms-last' ? messages.smsLast : messages.required });
       if (code === 'WEBHOOK_URL_INVALID') setErrors({ 'outgoingWebhook.url': messages.https });
     } finally {
       setSaving(false);
@@ -221,6 +281,22 @@ export const SettingsPage = () => {
               disabled={readOnly}
               onChange={(chain) => set('routing.defaultChain', chain)}
             />
+            <Box maxWidth="48rem">
+              <NumberField
+                name="routing.nextChannelAfterMinutes"
+                label={t('settings.nextChannel', 'Next channel without a delivery report after')}
+                unit={t('settings.nextChannel.unit', 'minutes')}
+                hint={t(
+                  'settings.nextChannel.hint',
+                  '0: the next channel only follows a failure. With a time, it also follows when RCS or WhatsApp report no delivery by then. Both can still deliver later, so the contact may get the message twice and an SMS costs extra.'
+                )}
+                error={errors['routing.nextChannelAfterMinutes']}
+                value={draft.routing.nextChannelAfterMinutes}
+                disabled={readOnly}
+                onChange={(value) => set('routing.nextChannelAfterMinutes', value)}
+              />
+            </Box>
+            <ReachHelp />
             <Flex direction="column" alignItems="stretch" gap={4}>
               <Typography variant="delta" tag="h3">
                 {t('settings.rules', 'Rules')}

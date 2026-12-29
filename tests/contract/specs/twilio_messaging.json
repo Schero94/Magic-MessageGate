@@ -1,0 +1,921 @@
+{
+  "source": {
+    "commit": "090e1654f5ca1f6a01b6a117fbec5f75c44f44d7 (tag 2.11.1)",
+    "repository": "https://github.com/twilio/twilio-oai",
+    "sha256": "e318dc8a985e587078d277c154ad76ee273e45ce309089eed726227f7178986d",
+    "url": "https://raw.githubusercontent.com/twilio/twilio-oai/090e1654f5ca1f6a01b6a117fbec5f75c44f44d7/spec/json/twilio_messaging_v2.json"
+  },
+  "spec": {
+    "components": {
+      "schemas": {
+        "channels_sender_enum_status": {
+          "description": "The status of the sender.\n",
+          "enum": [
+            "CREATING",
+            "ONLINE",
+            "OFFLINE",
+            "PENDING_VERIFICATION",
+            "VERIFYING",
+            "ONLINE:UPDATING",
+            "TWILIO_REVIEW",
+            "DRAFT",
+            "STUBBED"
+          ],
+          "type": "string"
+        },
+        "messaging.v2.channels_sender.configuration": {
+          "description": "The configuration settings for creating a sender.",
+          "nullable": true,
+          "properties": {
+            "account_type": {
+              "description": "The account type for ISV Account Type Migration. Set to 'ISV' or 'ISVSubAccount' to configure, empty string to clear, or omit to preserve the existing value.",
+              "enum": ["ISV", "ISVSubAccount"],
+              "nullable": true,
+              "type": "string"
+            },
+            "verification_code": {
+              "description": "The verification code.",
+              "nullable": true,
+              "type": "string"
+            },
+            "verification_method": {
+              "default": "sms",
+              "description": "The verification method.",
+              "enum": ["sms", "voice"],
+              "example": "sms",
+              "nullable": true,
+              "type": "string"
+            },
+            "voice_application_sid": {
+              "description": "The SID of the Twilio Voice application.",
+              "nullable": true,
+              "type": "string"
+            },
+            "waba_id": {
+              "description": "The ID of the WhatsApp Business Account (WABA) to use for this sender.",
+              "example": "12345678912345",
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender.fields.sender_id": {
+          "description": "The ID of the sender in `whatsapp:<E.164_PHONE_NUMBER>` format.",
+          "example": "whatsapp:+15017122661",
+          "nullable": true,
+          "type": "string"
+        },
+        "messaging.v2.channels_sender.offline_reasons": {
+          "description": "The reasons why the sender is offline.",
+          "items": {
+            "$ref": "#/components/schemas/messaging.v2.channels_sender.offline_reasons.items"
+          },
+          "nullable": true,
+          "type": "array"
+        },
+        "messaging.v2.channels_sender.offline_reasons.items": {
+          "nullable": true,
+          "properties": {
+            "code": {
+              "description": "The error code.",
+              "nullable": true,
+              "type": "string"
+            },
+            "message": {
+              "description": "The error message.",
+              "nullable": true,
+              "type": "string"
+            },
+            "more_info": {
+              "description": "The URL to get more information about the error.",
+              "format": "uri",
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender.profile": {
+          "description": "The profile information for the sender.\n",
+          "nullable": true,
+          "properties": {
+            "about": {
+              "description": "The profile about text for the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "accent_color": {
+              "description": "The color theme of the sender. Must be in hex format and have at least a 4:5:1 contrast ratio against white.",
+              "nullable": true,
+              "type": "string"
+            },
+            "address": {
+              "description": "The address of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "banner_url": {
+              "description": "The banner URL of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "description": {
+              "description": "The description of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "emails": {
+              "description": "The emails of the sender."
+            },
+            "logo_url": {
+              "description": "The logo URL of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "name": {
+              "description": "The name of the sender. Required for WhatsApp senders and must follow [Meta's display name guidelines](https://www.facebook.com/business/help/757569725593362). On update, a WhatsApp sender's name is not changed synchronously: it is submitted to Meta for review, and `profile.name` continues to report the current active name until Meta approves the new one and the sender is automatically re-registered. Track progress with `pending_display_name_status` on Fetch Sender, and see `display_name_status` on the update response for the immediate outcome. Re-submitting the same name is how you retry applying a name Meta has already approved, for example after correcting the sender's two-step verification PIN. Meta permits a limited number of display name changes per 30-day period.\n",
+              "maxLength": 255,
+              "minLength": 1,
+              "nullable": true,
+              "type": "string"
+            },
+            "phone_numbers": {
+              "description": "The phone numbers of the sender."
+            },
+            "privacy_url": {
+              "description": "The privacy URL of the sender. Must be a publicly accessible HTTP or HTTPS URI associated with the sender.\n",
+              "nullable": true,
+              "type": "string"
+            },
+            "terms_of_service_url": {
+              "description": "The terms of service URL of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "use_case": {
+              "description": "The messaging use case type for the RCS sender. Allowed values are `PROMOTIONAL`, `TRANSACTIONAL`, `OTP`, `MULTI_USE`. Defaults to `MULTI_USE` if not provided. Cannot be modified after launch.",
+              "enum": ["PROMOTIONAL", "TRANSACTIONAL", "OTP", "MULTI_USE"],
+              "nullable": true,
+              "type": "string"
+            },
+            "vertical": {
+              "description": "The vertical of the sender. Allowed values are:\n- `Alcohol`\n- `Automotive`\n- `Beauty, Spa and Salon`\n- `Clothing and Apparel`\n- `Education`\n- `Entertainment`\n- `Event Planning and Service`\n- `Finance and Banking`\n- `Food and Grocery`\n- `Hotel and Lodging`\n- `Matrimony Service`\n- `Medical and Health`\n- `Non-profit`\n- `Online Gambling`\n- `OTC Drugs`\n- `Other`\n- `Physical Gambling`\n- `Professional Services`\n- `Public Service`\n- `Restaurant`\n- `Shopping and Retail`\n- `Travel and Transportation`\n",
+              "nullable": true,
+              "type": "string"
+            },
+            "websites": {
+              "description": "The websites of the sender."
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender.profile_generic_response": {
+          "description": "The profile information for the sender.\n",
+          "nullable": true,
+          "properties": {
+            "about": {
+              "description": "The profile about text for the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "accent_color": {
+              "description": "The color theme of the sender. Must be in hex format and have at least a 4:5:1 contrast ratio against white.",
+              "nullable": true,
+              "type": "string"
+            },
+            "address": {
+              "description": "The address of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "banner_url": {
+              "description": "The banner URL of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "description": {
+              "description": "The description of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "emails": {
+              "description": "The emails of the sender.",
+              "items": {
+                "properties": {
+                  "email": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "nullable": true,
+              "type": "array"
+            },
+            "logo_url": {
+              "description": "The logo URL of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "name": {
+              "description": "The name of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "phone_numbers": {
+              "description": "The phone numbers of the sender.",
+              "items": {
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "phone_number": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "nullable": true,
+              "type": "array"
+            },
+            "privacy_url": {
+              "description": "The privacy URL of the sender. Must be a publicly accessible HTTP or HTTPS URI associated with the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "terms_of_service_url": {
+              "description": "The terms of service URL of the sender.",
+              "nullable": true,
+              "type": "string"
+            },
+            "use_case": {
+              "description": "The messaging use case type for the RCS sender. Allowed values are `PROMOTIONAL`, `TRANSACTIONAL`, `OTP`, `MULTI_USE`. Defaults to `MULTI_USE` if not provided. Cannot be modified after launch.",
+              "enum": ["PROMOTIONAL", "TRANSACTIONAL", "OTP", "MULTI_USE"],
+              "nullable": true,
+              "type": "string"
+            },
+            "vertical": {
+              "description": "The vertical of the sender. Allowed values are:\n- `Alcohol`\n- `Automotive`\n- `Beauty, Spa and Salon`\n- `Clothing and Apparel`\n- `Education`\n- `Entertainment`\n- `Event Planning and Service`\n- `Finance and Banking`\n- `Food and Grocery`\n- `Hotel and Lodging`\n- `Matrimony Service`\n- `Medical and Health`\n- `Non-profit`\n- `Online Gambling`\n- `OTC Drugs`\n- `Other`\n- `Physical Gambling`\n- `Professional Services`\n- `Public Service`\n- `Restaurant`\n- `Shopping and Retail`\n- `Travel and Transportation`\n",
+              "nullable": true,
+              "type": "string"
+            },
+            "websites": {
+              "description": "The websites of the sender.",
+              "items": {
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "website": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "nullable": true,
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender.properties": {
+          "description": "The additional properties for the sender.",
+          "nullable": true,
+          "properties": {
+            "messaging_limit": {
+              "description": "The messaging limit of the sender.",
+              "example": "10K Customers/24hr",
+              "nullable": true,
+              "type": "string"
+            },
+            "quality_rating": {
+              "description": "The quality rating of the sender.",
+              "example": "HIGH",
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender.requests.update": {
+          "properties": {
+            "configuration": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.configuration",
+              "nullable": true
+            },
+            "friendly_name": {
+              "description": "Optional display label for the sender in the Twilio Console.",
+              "nullable": true,
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.profile",
+              "nullable": true
+            },
+            "webhook": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.webhook",
+              "nullable": true
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender.webhook": {
+          "description": "The configuration settings for webhooks.",
+          "nullable": true,
+          "properties": {
+            "callback_method": {
+              "description": "The HTTP method for the webhook.",
+              "enum": ["POST", "PUT"],
+              "nullable": true,
+              "type": "string"
+            },
+            "callback_url": {
+              "description": "The URL to send the webhook to.",
+              "nullable": true,
+              "type": "string"
+            },
+            "fallback_method": {
+              "description": "The HTTP method for the fallback webhook.",
+              "enum": ["POST", "PUT"],
+              "nullable": true,
+              "type": "string"
+            },
+            "fallback_url": {
+              "description": "The URL to send the fallback webhook to.",
+              "nullable": true,
+              "type": "string"
+            },
+            "status_callback_method": {
+              "description": "The HTTP method for the status callback.",
+              "nullable": true,
+              "type": "string"
+            },
+            "status_callback_url": {
+              "description": "The URL to send the status callback to.",
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender_response": {
+          "properties": {
+            "compliance": {
+              "$ref": "#/components/schemas/messaging.v2.rcs_compliance_response"
+            },
+            "configuration": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.configuration"
+            },
+            "friendly_name": {
+              "description": "Optional display label for the sender in the Twilio Console.",
+              "nullable": true,
+              "type": "string"
+            },
+            "offline_reasons": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.offline_reasons"
+            },
+            "pending_display_name": {
+              "description": "WhatsApp only. The display name the most recent change applies to — awaiting Meta review, approved by Meta and awaiting re-registration, or, once `pending_display_name_status` is `COMPLETED`, the name now in effect (identical to `name`). Absent when no display name change has been made, and once a completed change stops being reported.\n",
+              "nullable": true,
+              "type": "string"
+            },
+            "pending_display_name_status": {
+              "description": "WhatsApp only. The status of the most recent display name change. `PENDING_REVIEW`, `APPROVED` and `DECLINED` are reported by Meta. `PIN_MISMATCH` and `REGISTRATION_FAILED` mean Meta approved the name but it could not be applied; `EXPIRED` means Meta's 14-day window to apply an approved name elapsed. In all three cases, re-submit the same `profile.name` to retry. `COMPLETED` means the name was approved and applied — `name` now returns it. A `COMPLETED` change is reported for 14 days after it completes and is absent afterwards, so treat its presence as \"recently completed\" rather than a permanent flag; use `pending_display_name_status_date` to tell how recent. Absent when no display name change has been made.\n",
+              "enum": [
+                "PENDING_REVIEW",
+                "APPROVED",
+                "DECLINED",
+                "PIN_MISMATCH",
+                "REGISTRATION_FAILED",
+                "EXPIRED",
+                "COMPLETED"
+              ],
+              "nullable": true,
+              "type": "string"
+            },
+            "pending_display_name_status_date": {
+              "description": "WhatsApp only. The date and time in UTC when `pending_display_name_status` last changed, specified in ISO 8601 format. Absent whenever `pending_display_name_status` is absent, so the three `pending_display_name*` fields are always present or absent together.\n",
+              "format": "date-time",
+              "nullable": true,
+              "type": "string"
+            },
+            "profile": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.profile_generic_response"
+            },
+            "properties": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.properties"
+            },
+            "sender_id": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.fields.sender_id"
+            },
+            "sid": {
+              "description": "The SID of the sender.",
+              "maxLength": 34,
+              "minLength": 34,
+              "nullable": true,
+              "pattern": "^XE[0-9a-fA-F]{32}$",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/components/schemas/channels_sender_enum_status"
+            },
+            "url": {
+              "description": "The URL of the resource.",
+              "format": "uri",
+              "nullable": true,
+              "type": "string"
+            },
+            "webhook": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.webhook"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.channels_sender_update_response": {
+          "properties": {
+            "compliance": {
+              "$ref": "#/components/schemas/messaging.v2.rcs_compliance_response"
+            },
+            "configuration": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.configuration"
+            },
+            "display_name_status": {
+              "description": "WhatsApp only. The outcome of the display name operation in this request. Present only when the request included `profile.name`. `updating` — accepted; either submitted to Meta for review, or, when Meta had already approved this exact name, routed straight to re-registration. `no_change` — the name already matches the sender's active display name; nothing was submitted to Meta. `pending_review` — the same name is already under review at Meta; the existing request continues unchanged. `error` — the display name could not be processed, while other profile fields in the same request were still applied. Returned with a 202 and carries no error code or message. This covers every failure mode, including the case where Meta accepted the name but tracking could not be started — poll `pending_display_name_status` to establish the real state rather than assuming the name was rejected. When `profile.name` is the only field in the request, the failure is returned as an error response with a specific code instead of this status.\n",
+              "enum": ["updating", "no_change", "pending_review", "error"],
+              "nullable": true,
+              "type": "string"
+            },
+            "friendly_name": {
+              "description": "Optional display label for the sender in the Twilio Console.",
+              "nullable": true,
+              "type": "string"
+            },
+            "offline_reasons": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.offline_reasons"
+            },
+            "profile": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.profile_generic_response"
+            },
+            "properties": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.properties"
+            },
+            "sender_id": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.fields.sender_id"
+            },
+            "sid": {
+              "description": "The SID of the sender.",
+              "maxLength": 34,
+              "minLength": 34,
+              "nullable": true,
+              "pattern": "^XE[0-9a-fA-F]{32}$",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/components/schemas/channels_sender_enum_status"
+            },
+            "url": {
+              "description": "The URL of the resource.",
+              "format": "uri",
+              "nullable": true,
+              "type": "string"
+            },
+            "webhook": {
+              "$ref": "#/components/schemas/messaging.v2.channels_sender.webhook"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.rcs_carrier": {
+          "properties": {
+            "name": {
+              "description": "The name of the carrier. For example, `Verizon` or `AT&T` for US.",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/components/schemas/messaging.v2.rcs_carrier_status"
+            }
+          },
+          "type": "object"
+        },
+        "messaging.v2.rcs_carrier_status": {
+          "description": "The carrier-level status.",
+          "enum": ["UNKNOWN", "UNLAUNCHED", "CARRIER_REVIEW", "APPROVED", "REJECTED", "SUSPENDED"],
+          "type": "string"
+        },
+        "messaging.v2.rcs_compliance_country_response": {
+          "properties": {
+            "carriers": {
+              "items": {
+                "$ref": "#/components/schemas/messaging.v2.rcs_carrier"
+              },
+              "type": "array"
+            },
+            "country": {
+              "description": "The ISO 3166-1 alpha-2 country code.",
+              "example": "US",
+              "type": "string"
+            },
+            "registration_sid": {
+              "description": "The default compliance registration SID (e.g., from CR-Google) that applies to all countries unless overridden in the `countries` array.\n",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/components/schemas/messaging.v2.rcs_country_status"
+            }
+          },
+          "required": ["country"],
+          "type": "object"
+        },
+        "messaging.v2.rcs_compliance_response": {
+          "description": "The KYC compliance information. This section consists of response to the request launch.",
+          "nullable": true,
+          "properties": {
+            "countries": {
+              "description": "A list of country-specific compliance details.\n",
+              "items": {
+                "$ref": "#/components/schemas/messaging.v2.rcs_compliance_country_response"
+              },
+              "type": "array"
+            },
+            "registration_sid": {
+              "description": "The default compliance registration SID (e.g., from CR-Google) that applies to all countries unless overridden in the `countries` array.\n",
+              "type": "string"
+            }
+          },
+          "required": ["registration_sid"],
+          "type": "object"
+        },
+        "messaging.v2.rcs_country_status": {
+          "description": "The country-level status. Based on the aggregation of the carrier-level status.",
+          "enum": ["ONLINE", "OFFLINE", "TWILIO_REVIEW", "PENDING_VERIFICATION"],
+          "type": "string"
+        }
+      }
+    },
+    "info": {
+      "title": "Twilio - Messaging",
+      "version": "1.0.0"
+    },
+    "openapi": "3.0.1",
+    "paths": {
+      "/v2/Channels/Senders": {
+        "get": {
+          "description": "Retrieve a list of Senders for an account.",
+          "operationId": "ListChannelsSender",
+          "parameters": [
+            {
+              "in": "query",
+              "name": "Channel",
+              "required": true,
+              "schema": {
+                "description": "The messaging channel for senders. Supported values are `whatsapp` and `rcs`.",
+                "type": "string"
+              }
+            },
+            {
+              "description": "The number of items to return per page. For WhatsApp, the default is `20`.",
+              "in": "query",
+              "name": "PageSize",
+              "schema": {
+                "default": 50,
+                "format": "int64",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            {
+              "description": "The page index. Use only for client state.",
+              "in": "query",
+              "name": "Page",
+              "schema": {
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            {
+              "description": "The page token provided by the API.",
+              "in": "query",
+              "name": "PageToken",
+              "schema": {
+                "type": "string"
+              }
+            }
+          ],
+          "responses": {
+            "200": {
+              "content": {
+                "application/json": {
+                  "examples": {
+                    "readEmpty": {
+                      "value": {
+                        "meta": {
+                          "first_page_url": "https://messaging.twilio.com/v2/Channels/Senders?PageSize=10&Page=0&Channel=whatsapp",
+                          "key": "senders",
+                          "next_page_url": null,
+                          "page": 0,
+                          "page_size": 10,
+                          "previous_page_url": null,
+                          "url": "https://messaging.twilio.com/v2/Channels/Senders?PageSize=10&Page=0&Channel=whatsapp"
+                        },
+                        "senders": []
+                      }
+                    }
+                  },
+                  "schema": {
+                    "properties": {
+                      "meta": {
+                        "properties": {
+                          "first_page_url": {
+                            "format": "uri",
+                            "type": "string"
+                          },
+                          "key": {
+                            "type": "string"
+                          },
+                          "next_page_url": {
+                            "format": "uri",
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "page": {
+                            "type": "integer"
+                          },
+                          "page_size": {
+                            "type": "integer"
+                          },
+                          "previous_page_url": {
+                            "format": "uri",
+                            "nullable": true,
+                            "type": "string"
+                          },
+                          "url": {
+                            "format": "uri",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "senders": {
+                        "items": {
+                          "$ref": "#/components/schemas/messaging.v2.channels_sender_response"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "title": "ListChannelsSenderResponse",
+                    "type": "object"
+                  }
+                }
+              },
+              "description": "OK",
+              "headers": {
+                "Access-Control-Allow-Credentials": {
+                  "description": "Indicates whether the browser should include credentials",
+                  "schema": {
+                    "type": "boolean"
+                  }
+                },
+                "Access-Control-Allow-Headers": {
+                  "description": "Specify the headers allowed when accessing the resource",
+                  "example": "Content-Type, Authorization",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Methods": {
+                  "description": "Specify the HTTP methods allowed when accessing the resource",
+                  "example": "POST, OPTIONS",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Origin": {
+                  "description": "Specify the origin(s) allowed to access the resource",
+                  "example": "*",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Expose-Headers": {
+                  "description": "Headers exposed to the client",
+                  "schema": {
+                    "example": "X-Custom-Header1, X-Custom-Header2",
+                    "type": "string"
+                  }
+                },
+                "T-Request-Id": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "accountSid_authToken": []
+            }
+          ],
+          "summary": "Retrieve a list of Senders",
+          "tags": ["MessagingV2ChannelsSender"]
+        }
+      },
+      "/v2/Channels/Senders/{Sid}": {
+        "post": {
+          "description": "(WhatsApp only) Update a Sender. You can update a sender's information, including `profile`, `webhook`, and `configuration`. To verify a phone number, set `configuration.verification_code` to the One-time Password (OTP) that you received.",
+          "operationId": "UpdateChannelsSender",
+          "parameters": [
+            {
+              "description": "The SID of the sender.",
+              "in": "path",
+              "name": "Sid",
+              "required": true,
+              "schema": {
+                "maxLength": 34,
+                "minLength": 34,
+                "pattern": "^XE[0-9a-fA-F]{32}$",
+                "type": "string"
+              }
+            }
+          ],
+          "requestBody": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "update": {
+                    "value": {
+                      "configuration": {
+                        "verification_code": "123456",
+                        "voice_application_sid": "APaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                      },
+                      "profile": {
+                        "about": "Example about text",
+                        "address": "123 Example St, Example City, EX 12345",
+                        "description": "Example description",
+                        "emails": [
+                          {
+                            "email": "email@email.com",
+                            "label": "Email"
+                          }
+                        ],
+                        "logo_url": "https://logo_url.example.com",
+                        "name": "Example Business",
+                        "vertical": "Automotive",
+                        "websites": [
+                          {
+                            "label": "Website",
+                            "website": "https://website1.example.com"
+                          },
+                          {
+                            "label": "Website",
+                            "website": "http://website2.example.com"
+                          }
+                        ]
+                      },
+                      "webhook": {
+                        "callback_method": "POST",
+                        "callback_url": "https://callback.example.com",
+                        "fallback_method": "POST",
+                        "fallback_url": "https://fallback.example.com",
+                        "status_callback_method": "POST",
+                        "status_callback_url": "https://statuscallback.example.com"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/messaging.v2.channels_sender.requests.update"
+                }
+              }
+            }
+          },
+          "responses": {
+            "202": {
+              "content": {
+                "application/json": {
+                  "examples": {
+                    "update": {
+                      "value": {
+                        "compliance": null,
+                        "configuration": {
+                          "account_type": null,
+                          "verification_code": null,
+                          "verification_method": "sms",
+                          "voice_application_sid": "APaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                          "waba_id": "1234567XXX"
+                        },
+                        "display_name_status": "updating",
+                        "friendly_name": null,
+                        "profile": {
+                          "about": "Example about text",
+                          "accent_color": null,
+                          "address": "123 Example St, Example City, EX 12345",
+                          "banner_url": null,
+                          "description": "Example description",
+                          "emails": [
+                            {
+                              "email": "email@email.com",
+                              "label": "Email"
+                            }
+                          ],
+                          "logo_url": "https://logo_url.example.com",
+                          "name": "Example Business",
+                          "phone_numbers": null,
+                          "privacy_url": null,
+                          "terms_of_service_url": null,
+                          "vertical": "Automotive",
+                          "websites": [
+                            {
+                              "label": "Website",
+                              "website": "https://website1.example.com"
+                            },
+                            {
+                              "label": "Website",
+                              "website": "http://website2.example.com"
+                            }
+                          ]
+                        },
+                        "sender_id": "whatsapp:+999999999XX",
+                        "sid": "XEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "status": "VERIFYING",
+                        "webhook": {
+                          "callback_method": "POST",
+                          "callback_url": "https://callback.example.com",
+                          "fallback_method": "POST",
+                          "fallback_url": "https://fallback.example.com",
+                          "status_callback_method": "POST",
+                          "status_callback_url": "https://statuscallback.example.com"
+                        }
+                      }
+                    }
+                  },
+                  "schema": {
+                    "$ref": "#/components/schemas/messaging.v2.channels_sender_update_response"
+                  }
+                }
+              },
+              "description": "Accepted",
+              "headers": {
+                "Access-Control-Allow-Credentials": {
+                  "description": "Indicates whether the browser should include credentials",
+                  "schema": {
+                    "type": "boolean"
+                  }
+                },
+                "Access-Control-Allow-Headers": {
+                  "description": "Specify the headers allowed when accessing the resource",
+                  "example": "Content-Type, Authorization",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Methods": {
+                  "description": "Specify the HTTP methods allowed when accessing the resource",
+                  "example": "POST, OPTIONS",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Allow-Origin": {
+                  "description": "Specify the origin(s) allowed to access the resource",
+                  "example": "*",
+                  "schema": {
+                    "type": "string"
+                  }
+                },
+                "Access-Control-Expose-Headers": {
+                  "description": "Headers exposed to the client",
+                  "schema": {
+                    "example": "X-Custom-Header1, X-Custom-Header2",
+                    "type": "string"
+                  }
+                },
+                "T-Request-Id": {
+                  "schema": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "security": [
+            {
+              "accountSid_authToken": []
+            }
+          ],
+          "summary": "Update a sender's information, including `profile`, `webhook`, and `configuration`.",
+          "tags": ["MessagingV2ChannelsSender"]
+        }
+      }
+    },
+    "servers": [
+      {
+        "url": "https://messaging.twilio.com"
+      }
+    ]
+  }
+}

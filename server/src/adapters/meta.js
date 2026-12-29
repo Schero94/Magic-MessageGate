@@ -86,6 +86,11 @@ const TRANSIENT_CODES = new Set([4, 80007, 130429, 131016, 131056, 131057, 13300
  */
 const ACCOUNT_CODES = new Set([0, 3, 10, 190, 200, 131005, 131030, 131031, 131042, 131048, 133010]);
 /**
+ * This WhatsApp Business Account has no usable copy of the template: unknown
+ * (132001), paused (132015) or disabled (132016). Another account may have one.
+ */
+const TEMPLATE_CODES = new Set([132001, 132015, 132016]);
+/**
  * 131049: Meta held back a marketing message "to maintain healthy ecosystem
  * engagement"; Meta advises sending it later. MessageGate retries once the
  * delay is over, inside the message deadline (notAfter), else it fails
@@ -177,7 +182,13 @@ function classify(res) {
     if (metaCode === 1 || metaCode === 2 || metaCode === 131000) {
       return { outcome: 'ambiguous', code, retryAfterMs: null, accountProblem: false };
     }
-    return { outcome: 'rejected', code, retryAfterMs: null, accountProblem: ACCOUNT_CODES.has(metaCode) };
+    return {
+      outcome: 'rejected',
+      code,
+      retryAfterMs: null,
+      accountProblem: ACCOUNT_CODES.has(metaCode),
+      templateProblem: TEMPLATE_CODES.has(metaCode),
+    };
   }
   return { outcome: res.outcome, code: res.code, retryAfterMs: res.retryAfterMs, accountProblem: false };
 }
@@ -200,6 +211,53 @@ function buildBody(to, payload) {
 }
 
 /**
+ * Action of an interactive message (24-hour window only, read 2026-12-29):
+ * - reply buttons: at most 3, title ≤ 20, id ≤ 256
+ *   https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-reply-buttons-messages
+ * - list: at most 10 rows, row title ≤ 24, description ≤ 72, button ≤ 20
+ *   https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-list-messages
+ * - one link button: display_text ≤ 20
+ *   https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-cta-url-messages
+ *
+ * @param {object} payload
+ * @returns {object}
+ */
+function interactiveAction(payload) {
+  if (payload.kind === 'list')
+    return {
+      button: payload.label,
+      sections: [
+        {
+          title: payload.label,
+          rows: payload.buttons.map((b) => ({
+            id: b.id,
+            title: b.title,
+            ...(b.description ? { description: b.description } : {}),
+          })),
+        },
+      ],
+    };
+  if (payload.kind === 'cta')
+    return { name: 'cta_url', parameters: { display_text: payload.link.title, url: payload.link.url } };
+  return { buttons: payload.buttons.map((b) => ({ type: 'reply', reply: { id: b.id, title: b.title } })) };
+}
+
+/**
+ * @param {{text?: string, mediaType?: string, link?: string, filename?: string}} header
+ * @returns {object}
+ */
+const interactiveHeader = (header) =>
+  header.text
+    ? { type: 'text', text: header.text }
+    : {
+        type: header.mediaType,
+        [header.mediaType]: {
+          link: header.link,
+          ...(header.mediaType === 'document' && header.filename ? { filename: header.filename } : {}),
+        },
+      };
+
+/**
  * @param {string} to
  * @param {object} payload
  * @returns {object}
@@ -217,18 +275,18 @@ function buildMessage(to, payload) {
       [payload.mediaType]: media,
     };
   }
-  if (payload.kind === 'buttons') {
-    // Interactive reply buttons (session messages, max 3, title ≤ 20, id ≤ 256):
-    // https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages
+  if (['buttons', 'list', 'cta'].includes(payload.kind)) {
     return {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
       to,
       type: 'interactive',
       interactive: {
-        type: 'button',
+        type: { buttons: 'button', list: 'list', cta: 'cta_url' }[payload.kind],
+        ...(payload.header ? { header: interactiveHeader(payload.header) } : {}),
         body: { text: payload.text },
-        action: { buttons: payload.buttons.map((b) => ({ type: 'reply', reply: { id: b.id, title: b.title } })) },
+        ...(payload.footer ? { footer: { text: payload.footer } } : {}),
+        action: interactiveAction(payload),
       },
     };
   }
@@ -266,6 +324,16 @@ module.exports = {
   BSUID_RE,
   buildBody,
   classify,
+
+  /**
+   * Why this account cannot send a WhatsApp payload, or null when it can.
+   *
+   * @param {object} _config
+   * @param {{kind: string, meta?: boolean}} payload - `meta: false`: only another provider approved the template
+   * @returns {string|null} Reason code.
+   */
+  refuses: (_config, payload) =>
+    payload.kind === 'template' && payload.meta === false ? 'TEMPLATE_NOT_APPROVED' : null,
 
   /**
    * Sends one message.
