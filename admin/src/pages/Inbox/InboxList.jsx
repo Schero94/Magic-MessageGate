@@ -1,102 +1,29 @@
 import { useCallback } from 'react';
-import {
-  Box,
-  Button,
-  Field,
-  Flex,
-  Grid,
-  LinkButton,
-  SingleSelect,
-  SingleSelectOption,
-  Table,
-  Tbody,
-  Td,
-  Th,
-  Thead,
-  Tr,
-  Typography,
-} from '@strapi/design-system';
-import { ArrowClockwise, Mail, Paperclip, Pin } from '@strapi/icons';
+import { Button, Flex, LinkButton, Table, Tbody, Td, Th, Thead, Tr, Typography } from '@strapi/design-system';
+import { ArrowClockwise, Mail } from '@strapi/icons';
 import { Pagination, useQueryParams } from '@strapi/strapi/admin';
 import { NavLink, useNavigate } from 'react-router-dom';
-import styled, { useTheme } from 'styled-components';
+import { useTheme } from 'styled-components';
 
+import { CardItem, CardList, Wrap } from '../../components/ui/CardList';
+import { FilterBar, FilterSelect } from '../../components/ui/FilterBar';
 import { RelativeTime } from '../../components/ui/RelativeTime';
 import { SectionFrame } from '../../components/ui/SectionFrame';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
 import { ToneBadge } from '../../components/ui/StatusBadge';
 import { useApi } from '../../hooks/useApi';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
-import { INBOUND_KINDS, coordinates, excerpt, inboundParams, mediaPresentation } from '../../utils/inbox.mjs';
-import { MediaStateBadge } from './InboundMedia';
-import { kindLabels, mediaTypeLabels } from './labels';
-import { useMediaQuery } from './useMediaQuery';
+import { contactName, phoneFilter } from '../../utils/contacts.mjs';
+import { INBOUND_KINDS, excerpt, inboundParams } from '../../utils/inbox.mjs';
+import { InboundPreview } from './InboundPreview';
+import { kindLabels } from './labels';
 import { useSilentLoad } from './useSilentLoad';
 
 const POLL_MS = 15_000;
 const LIST_PATH = `/plugins/${PLUGIN_ID}/inbox`;
-
-/** Excerpts wrap inside their cell or card instead of widening the page. */
-const Wrap = styled(Typography)`
-  overflow-wrap: anywhere;
-`;
-
-/** Plain list of cards for narrow screens. */
-const CardList = styled(Flex)`
-  margin: 0;
-  padding: 0;
-  list-style: none;
-`;
-
-/**
- * Short preview of an inbound message for the list: text excerpt, tapped
- * button payload, file type with its state, or the location name.
- *
- * @param {{ m: object }} props - Inbound DTO.
- * @returns {JSX.Element} Preview.
- */
-const Preview = ({ m }) => {
-  const t = useT();
-  if (m.kind === 'button')
-    return (
-      <Flex gap={2} wrap="wrap" alignItems="center">
-        {m.buttonPayload ? <ToneBadge tone="primary">{m.buttonPayload}</ToneBadge> : null}
-        {m.buttonTitle ? <Wrap textColor="neutral800">{excerpt(m.buttonTitle, 60)}</Wrap> : null}
-      </Flex>
-    );
-  if (m.kind === 'media' && m.media) {
-    const type = mediaTypeLabels(t)[mediaPresentation(m.media.mime)];
-    return (
-      <Flex gap={2} wrap="wrap" alignItems="center">
-        <Paperclip aria-hidden />
-        <Wrap textColor="neutral800">
-          {m.media.filename
-            ? t('inbox.media.named', '{type}: {name}', { type, name: excerpt(m.media.filename, 40) })
-            : type}
-        </Wrap>
-        {m.media.status !== 'ready' ? <MediaStateBadge status={m.media.status} code={m.media.code} /> : null}
-      </Flex>
-    );
-  }
-  if (m.kind === 'location') {
-    const c = coordinates(m.location);
-    return (
-      <Flex gap={2} alignItems="center">
-        <Pin aria-hidden />
-        <Wrap textColor="neutral800">
-          {m.location?.name ||
-            (c
-              ? t('inbox.location.short', 'Location {lat}, {lon}', { lat: c.lat.toFixed(4), lon: c.lon.toFixed(4) })
-              : t('inbox.location.shared', 'Shared location'))}
-        </Wrap>
-      </Flex>
-    );
-  }
-  if (m.text) return <Wrap textColor="neutral800">{excerpt(m.text)}</Wrap>;
-  return <Typography textColor="neutral600">{t('inbox.noText', 'No text stored.')}</Typography>;
-};
 
 /**
  * Processing and read state badges. The read state is shown when the
@@ -121,6 +48,27 @@ const StateBadges = ({ m, unreadFilter }) => {
 };
 
 /**
+ * The sent message an inbound one answers. Without a quote by the contact
+ * the last message before it is assumed, and the line says so.
+ *
+ * @param {{ m: object }} props - Inbound DTO.
+ * @returns {JSX.Element | null} Line, null when it answers nothing known.
+ */
+const AnswerTo = ({ m }) => {
+  const t = useT();
+  const sent = m.repliedMessage;
+  if (!sent) return null;
+  const message = excerpt(sent.text, 60) || sent.templateKey || t('messages.freeText', 'Free text');
+  return (
+    <Wrap variant="pi" textColor="neutral600">
+      {m.replyMatch === 'recent'
+        ? t('inbox.answer.recent', 'Probably answers: {message}', { message })
+        : t('inbox.answer.quoted', 'Answers: {message}', { message })}
+    </Wrap>
+  );
+};
+
+/**
  * Contact cell: a link to the conversation, or a note for erased contacts.
  *
  * @param {{ m: object }} props - Inbound DTO.
@@ -128,7 +76,7 @@ const StateBadges = ({ m, unreadFilter }) => {
  */
 const ContactLink = ({ m }) => {
   const t = useT();
-  const phone = m.contact?.phoneMasked || m.contact?.waHandle || t('inbox.contact.unknown', 'Unknown contact');
+  const phone = contactName(m.contact) || t('inbox.contact.unknown', 'Unknown contact');
   if (!m.contactId)
     return <Typography textColor="neutral600">{t('inbox.contact.erased', 'Erased contact')}</Typography>;
   return (
@@ -169,12 +117,13 @@ export const InboxList = () => {
   const kind = query.kind || 'all';
   const state = query.state || 'all';
   const read = query.read || 'all';
+  const phone = phoneFilter(query.phone);
   const page = Number(query.page) || 1;
   const pageSize = Number(query.pageSize) || 25;
 
   const loader = useCallback(
-    () => api.get('/inbound', inboundParams({ page, pageSize, channel, kind, state, read })),
-    [api, page, pageSize, channel, kind, state, read]
+    () => api.get('/inbound', inboundParams({ page, pageSize, channel, kind, state, read, phone })),
+    [api, page, pageSize, channel, kind, state, read, phone]
   );
   const { data, error, isLoading, reload } = useSilentLoad(loader, POLL_MS);
 
@@ -182,7 +131,7 @@ export const InboxList = () => {
   const channels = channelLabels(t);
   const kinds = kindLabels(t);
   const results = data?.results || [];
-  const filtered = channel !== 'all' || kind !== 'all' || state !== 'all' || read !== 'all';
+  const filtered = channel !== 'all' || kind !== 'all' || state !== 'all' || read !== 'all' || Boolean(phone);
   const unreadFilter = read === 'unread';
   const open = (m) => {
     if (m.contactId) navigate(`${LIST_PATH}/${encodeURIComponent(m.contactId)}`);
@@ -202,55 +151,52 @@ export const InboxList = () => {
         </Button>
       }
     >
-      <Box background="neutral0" hasRadius shadow="filterShadow" padding={4}>
-        <Grid.Root gap={4}>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="channel">
-              <Field.Label>{t('inbox.filter.channel', 'Channel')}</Field.Label>
-              <SingleSelect value={channel} onChange={(value) => setFilter('channel', value)}>
-                <SingleSelectOption value="all">{t('inbox.filter.allChannels', 'All channels')}</SingleSelectOption>
-                {CHANNELS.map((c) => (
-                  <SingleSelectOption key={c} value={c}>
-                    {channels[c]}
-                  </SingleSelectOption>
-                ))}
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="kind">
-              <Field.Label>{t('inbox.filter.kind', 'Type')}</Field.Label>
-              <SingleSelect value={kind} onChange={(value) => setFilter('kind', value)}>
-                <SingleSelectOption value="all">{t('inbox.filter.allKinds', 'All types')}</SingleSelectOption>
-                {INBOUND_KINDS.map((k) => (
-                  <SingleSelectOption key={k} value={k}>
-                    {kinds[k]}
-                  </SingleSelectOption>
-                ))}
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="state">
-              <Field.Label>{t('inbox.filter.state', 'Processing')}</Field.Label>
-              <SingleSelect value={state} onChange={(value) => setFilter('state', value)}>
-                <SingleSelectOption value="all">{t('inbox.filter.allStates', 'All')}</SingleSelectOption>
-                <SingleSelectOption value="open">{t('inbox.state.open', 'Not processed')}</SingleSelectOption>
-                <SingleSelectOption value="processed">{t('inbox.state.processed', 'Processed')}</SingleSelectOption>
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="read">
-              <Field.Label>{t('inbox.filter.read', 'Read status')}</Field.Label>
-              <SingleSelect value={read} onChange={(value) => setFilter('read', value)}>
-                <SingleSelectOption value="all">{t('inbox.filter.allRead', 'Read and unread')}</SingleSelectOption>
-                <SingleSelectOption value="unread">{t('inbox.filter.unread', 'Unread only')}</SingleSelectOption>
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-        </Grid.Root>
-      </Box>
+      <FilterBar
+        phone={phone}
+        onPhone={(value) => setFilter('phone', value || 'all')}
+        active={[channel, kind, state, read].filter((value) => value !== 'all').length}
+        searchCol={12}
+      >
+        <FilterSelect
+          col={3}
+          name="channel"
+          label={t('inbox.filter.channel', 'Channel')}
+          value={channel}
+          onChange={(value) => setFilter('channel', value)}
+          options={[['all', t('inbox.filter.allChannels', 'All channels')], ...CHANNELS.map((c) => [c, channels[c]])]}
+        />
+        <FilterSelect
+          col={3}
+          name="kind"
+          label={t('inbox.filter.kind', 'Type')}
+          value={kind}
+          onChange={(value) => setFilter('kind', value)}
+          options={[['all', t('inbox.filter.allKinds', 'All types')], ...INBOUND_KINDS.map((k) => [k, kinds[k]])]}
+        />
+        <FilterSelect
+          col={3}
+          name="state"
+          label={t('inbox.filter.state', 'Processing')}
+          value={state}
+          onChange={(value) => setFilter('state', value)}
+          options={[
+            ['all', t('inbox.filter.allStates', 'All')],
+            ['open', t('inbox.state.open', 'Not processed')],
+            ['processed', t('inbox.state.processed', 'Processed')],
+          ]}
+        />
+        <FilterSelect
+          col={3}
+          name="read"
+          label={t('inbox.filter.read', 'Read status')}
+          value={read}
+          onChange={(value) => setFilter('read', value)}
+          options={[
+            ['all', t('inbox.filter.allRead', 'Read and unread')],
+            ['unread', t('inbox.filter.unread', 'Unread only')],
+          ]}
+        />
+      </FilterBar>
 
       {error && !data ? (
         <ErrorState error={error} onRetry={reload} />
@@ -272,7 +218,14 @@ export const InboxList = () => {
               <Button
                 variant="secondary"
                 onClick={() =>
-                  setQuery({ page: 1, channel: undefined, kind: undefined, state: undefined, read: undefined })
+                  setQuery({
+                    page: 1,
+                    channel: undefined,
+                    kind: undefined,
+                    state: undefined,
+                    read: undefined,
+                    phone: undefined,
+                  })
                 }
               >
                 {t('inbox.empty.reset', 'Reset filters')}
@@ -324,9 +277,10 @@ export const InboxList = () => {
                       <Typography textColor="neutral800">{kinds[m.kind] || m.kind}</Typography>
                     </Td>
                     <Td>
-                      <Box maxWidth="40rem">
-                        <Preview m={m} />
-                      </Box>
+                      <Flex direction="column" alignItems="flex-start" gap={1} maxWidth="40rem">
+                        <InboundPreview m={m} />
+                        <AnswerTo m={m} />
+                      </Flex>
                     </Td>
                     <Td>
                       <StateBadges m={m} unreadFilter={unreadFilter} />
@@ -336,30 +290,23 @@ export const InboxList = () => {
               </Tbody>
             </Table>
           ) : (
-            <CardList
-              tag="ul"
-              direction="column"
-              alignItems="stretch"
-              gap={3}
-              aria-label={t('inbox.listLabel', 'Inbound messages')}
-            >
+            <CardList label={t('inbox.listLabel', 'Inbound messages')}>
               {results.map((m) => (
-                <Box key={m.id} tag="li" background="neutral0" hasRadius shadow="tableShadow" padding={4} minWidth={0}>
-                  <Flex direction="column" alignItems="stretch" gap={3} minWidth={0}>
-                    <Flex justifyContent="space-between" alignItems="flex-start" gap={2} wrap="wrap">
-                      <ContactLink m={m} />
-                      <Typography variant="pi" textColor="neutral600">
-                        <RelativeTime value={m.receivedAt} />
-                      </Typography>
-                    </Flex>
-                    <Preview m={m} />
-                    <Flex gap={2} wrap="wrap" alignItems="center">
-                      <ToneBadge tone="secondary">{channels[m.channel] || m.channel}</ToneBadge>
-                      <ToneBadge>{kinds[m.kind] || m.kind}</ToneBadge>
-                      <StateBadges m={m} unreadFilter={unreadFilter} />
-                    </Flex>
+                <CardItem key={m.id}>
+                  <Flex justifyContent="space-between" alignItems="flex-start" gap={2} wrap="wrap">
+                    <ContactLink m={m} />
+                    <Typography variant="pi" textColor="neutral600">
+                      <RelativeTime value={m.receivedAt} />
+                    </Typography>
                   </Flex>
-                </Box>
+                  <InboundPreview m={m} />
+                  <AnswerTo m={m} />
+                  <Flex gap={2} wrap="wrap" alignItems="center">
+                    <ToneBadge tone="secondary">{channels[m.channel] || m.channel}</ToneBadge>
+                    <ToneBadge>{kinds[m.kind] || m.kind}</ToneBadge>
+                    <StateBadges m={m} unreadFilter={unreadFilter} />
+                  </Flex>
+                </CardItem>
               ))}
             </CardList>
           )}

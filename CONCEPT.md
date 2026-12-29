@@ -191,7 +191,7 @@ RBAC actions: `accounts.read`, `accounts.manage`, `templates.read`, `templates.m
 - Every admin route `admin::isAuthenticatedAdmin` + `admin::hasPermissions`; content API only with API tokens; strict zod schemas with bounds; mass assignment blocked.
 - Webhooks: provider signature + unguessable path + replay window + dedupe; body size limit; constant-time compares; 401 without detail.
 - SSRF: no user-supplied URLs are fetched; provider base URLs are fixed constants; media is uploaded to Meta from Strapi's media library by ID, not fetched from arbitrary links.
-- PII: phone numbers encrypted at rest, HMAC-hashed for lookup and logs, payloads deleted after terminal states, retention settings, GDPR erase/export per contact.
+- PII: phone numbers encrypted at rest, HMAC-hashed for lookup and logs, send payloads deleted after terminal states, the sent text for the message log sealed in its own column until retention ends (can be switched off, one-time codes never kept), retention settings, GDPR erase/export per contact.
 - Template injection: variables are text only, length-limited, control characters stripped; Telegram HTML escaped.
 - Rate limits shared across processes (DB counters, optional Redis) for send, lookup and admin actions.
 - Supply chain: no vendor SDKs, lockfile, `npm ci --ignore-scripts`, Dependabot with cooldown, provenance on publish, SHA-pinned actions, `npm audit --omit=dev` = 0 as a release gate.

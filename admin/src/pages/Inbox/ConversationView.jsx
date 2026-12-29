@@ -13,6 +13,7 @@ import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
+import { contactName } from '../../utils/contacts.mjs';
 import { replyTarget } from '../../utils/inbox.mjs';
 import { MessageBubble } from './MessageBubble';
 import { ReplyBox } from './ReplyBox';
@@ -69,7 +70,8 @@ export const ConversationView = ({ contactId }) => {
   const items = data?.items || [];
   const contact = data?.contact || null;
   const target = replyTarget(items);
-  const phone = contact?.phoneMasked || contact?.waHandle || t('inbox.contact.unknown', 'Unknown contact');
+  const sentById = new Map(items.filter((i) => i.direction === 'outbound').map((i) => [i.id, i]));
+  const phone = contactName(contact) || t('inbox.contact.unknown', 'Unknown contact');
 
   // Loading the conversation marked its messages as read: update the tab badge.
   const loaded = Boolean(data);
@@ -173,6 +175,7 @@ export const ConversationView = ({ contactId }) => {
                   <MessageBubble
                     key={`${item.direction}-${item.id}`}
                     item={item}
+                    answered={sentById.get(item.replyTo)}
                     canManage={rbac.inbound.manage}
                     onMarkProcessed={markProcessed}
                   />

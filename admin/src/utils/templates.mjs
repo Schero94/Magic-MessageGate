@@ -87,15 +87,125 @@ export function emptyTemplate(channel = 'whatsapp', language = 'en') {
 }
 
 /**
- * Content shape for another channel, keeping the main text.
+ * Buttons of one channel in the shape of another. Only what the target can
+ * do survives: reply buttons everywhere but SMS, links on WhatsApp and RCS.
+ *
+ * @param {Array<object>} buttons - Buttons of the draft.
+ * @param {'whatsapp' | 'rcs' | 'telegram' | 'sms'} channel - New channel.
+ * @returns {Array<object>} Buttons.
+ */
+function convertButtons(buttons, channel) {
+  const neutral = buttons.map((b) => ({ ...b, type: b.type || 'QUICK_REPLY', label: b.text ?? b.title ?? '' }));
+  if (channel === 'sms') return [];
+  if (channel === 'telegram')
+    return neutral
+      .filter((b) => b.type === 'QUICK_REPLY')
+      .slice(0, LIMITS.telegramButtons)
+      .map((b) => ({ title: b.label, payload: b.payload || '' }));
+  const wa = channel === 'whatsapp';
+  return neutral
+    .filter((b) => b.type === 'QUICK_REPLY' || b.type === 'URL')
+    .slice(0, wa ? LIMITS.buttons : LIMITS.rcsButtons)
+    .map((b) => ({
+      type: b.type,
+      [wa ? 'text' : 'title']: b.label,
+      ...(b.type === 'URL' ? { url: b.url } : b.payload ? { payload: b.payload } : {}),
+    }));
+}
+
+/**
+ * Content shape for another channel, keeping the main text and the buttons
+ * the new channel supports.
  *
  * @param {object} draft - Draft.
  * @param {'whatsapp' | 'rcs' | 'telegram' | 'sms'} channel - New channel.
  * @returns {object} Draft.
  */
 export function switchChannel(draft, channel) {
+  if (channel === draft.channel) return draft;
   const text = draft.content?.body ?? draft.content?.text ?? '';
-  return { ...draft, channel, content: { [textFieldOf(channel)]: text } };
+  const buttons = convertButtons(draft.content?.buttons || [], channel);
+  return {
+    ...draft,
+    channel,
+    content: { [textFieldOf(channel)]: text, ...(buttons.length ? { buttons } : {}) },
+  };
+}
+
+/**
+ * New draft from an existing template: a copy (new name and key), or a
+ * variant (same key, for another language or channel). The provider's state
+ * stays behind: a copy is a template of its own at Meta and Twilio.
+ *
+ * @param {object} template - Template DTO.
+ * @param {{ variant?: boolean, name?: string }} [options] - Variant, or the name of the copy.
+ * @returns {object} Draft.
+ */
+export function copyTemplate(template, { variant = false, name = '' } = {}) {
+  const content = structuredClone(template.content || {});
+  delete content.contentSid;
+  delete content.variableOrder;
+  return {
+    key: variant ? template.key : `${template.key.slice(0, 115)}_copy`,
+    name: variant ? template.name : name,
+    channel: template.channel,
+    language: template.language,
+    category: template.category === 'AUTHENTICATION' ? 'UTILITY' : template.category,
+    parameterFormat: template.parameterFormat || 'named',
+    isActive: true,
+    content,
+    variables: structuredClone(template.variables || []),
+  };
+}
+
+/** Name of a variable in the "named" style. */
+const VARIABLE_NAME = /^[a-z][a-z0-9_]{0,59}$/;
+
+/**
+ * Renames a variable everywhere in the content, keeping its label, example
+ * and limits.
+ *
+ * @param {object} draft - Draft in the "named" style.
+ * @param {string} from - Current name.
+ * @param {string} to - New name.
+ * @returns {{ draft: object, error: null | 'invalid' | 'duplicate' }} Result; the draft is unchanged on an error.
+ */
+export function renameVariable(draft, from, to) {
+  if (from === to) return { draft, error: null };
+  if (!VARIABLE_NAME.test(to)) return { draft, error: 'invalid' };
+  const variables = syncVariables(draft);
+  if (variables.some((v) => v.name === to)) return { draft, error: 'duplicate' };
+  const pattern = new RegExp(`\\{\\{\\s*${from}\\s*\\}\\}`, 'g');
+  const walk = (value, key) => {
+    if (typeof value === 'string')
+      return key === 'variable' && value === from ? to : value.replace(pattern, `{{${to}}}`);
+    if (Array.isArray(value)) return value.map((item) => walk(item));
+    if (value && typeof value === 'object')
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walk(v, k)]));
+    return value;
+  };
+  return {
+    draft: {
+      ...draft,
+      content: walk(draft.content),
+      variables: variables.map((v) => (v.name === from ? { ...v, name: to } : v)),
+    },
+    error: null,
+  };
+}
+
+/**
+ * Next free variable name for "Insert variable".
+ *
+ * @param {object} draft - Draft.
+ * @returns {string} `variable_1`, or the next number in the numbered style.
+ */
+export function nextVariable(draft) {
+  const names = syncVariables(draft).map((v) => v.name);
+  if (draft.parameterFormat === 'positional') return String(names.length + 1);
+  let n = 1;
+  while (names.includes(`variable_${n}`)) n += 1;
+  return `variable_${n}`;
 }
 
 /**

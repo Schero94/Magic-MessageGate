@@ -5,6 +5,7 @@ import {
   Field,
   Flex,
   Grid,
+  LinkButton,
   Modal,
   SingleSelect,
   SingleSelectOption,
@@ -12,17 +13,22 @@ import {
   TextInput,
   Typography,
 } from '@strapi/design-system';
-import { PaperPlane } from '@strapi/icons';
+import { PaperPlane, User } from '@strapi/icons';
+import { useIntl } from 'react-intl';
+import { NavLink } from 'react-router-dom';
 
 import { BooleanField } from '../../components/ui/BooleanField';
+import { Notice } from '../../components/ui/Notice';
 import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
 import { useLoad } from '../../hooks/useLoad';
 import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
+import { PLUGIN_ID } from '../../pluginId';
 import { apiError } from '../../utils/apiError';
 import { CHANNELS, channelLabels } from '../../utils/channels';
 import { renderText, templateVariables } from '../../utils/templatePreview.mjs';
+import { languageLabel } from '../../utils/languages.mjs';
 import { validateSend } from '../../utils/send.mjs';
 
 const FREE_TEXT = '__text';
@@ -31,28 +37,32 @@ const FREE_TEXT = '__text';
  * Send one message by hand (tests, support replies). The same rules apply
  * as for code: consent, routing, templates outside the 24-hour window.
  *
- * @param {{ onClose: () => void, onSent: () => void, defaultPhone?: string }} props - Props.
+ * @param {{ onClose: () => void, onSent: () => void, initial?: { template?: string, channel?: string, language?: string, variables?: Record<string, string> } }} props - Handlers and prefilled values (test send from the template editor).
  * @returns {JSX.Element} Modal.
  */
-export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
+export const SendMessageModal = ({ onClose, onSent, initial }) => {
   const t = useT();
   const api = useApi();
   const act = useAction();
   const rbac = useMgRBAC();
+  const { locale } = useIntl();
   const [form, setForm] = useState({
-    to: defaultPhone,
+    to: '',
     channel: 'auto',
     template: '',
     language: '',
     text: '',
     variables: {},
     transactional: true,
+    ...initial,
   });
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
+  // Number whose missing consent stopped the last attempt.
+  const [refused, setRefused] = useState(null);
 
   const loader = useCallback(() => api.get('/templates'), [api]);
-  const { data: templates } = useLoad(loader, { enabled: rbac.templates.read });
+  const { data: templates, error: templatesError } = useLoad(loader, { enabled: rbac.templates.read });
   const channels = channelLabels(t);
 
   const usable = useMemo(
@@ -80,6 +90,8 @@ export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
       : templateVariables(tpl).map((name) => ({ name, required: true }));
     for (const v of defs) if (!variables.some((x) => x.name === v.name)) variables.push(v);
   }
+  // The variables to ask for are known once the templates are loaded.
+  const waiting = rbac.templates.read && !templates && !templatesError;
   const isText = form.template === FREE_TEXT || !rbac.templates.read;
 
   const set = (key, value) => {
@@ -114,6 +126,7 @@ export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
       );
     }
     setBusy(true);
+    setRefused(null);
     try {
       await act(
         () => api.post('/messages', body),
@@ -124,6 +137,7 @@ export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
     } catch (error) {
       const { code, details } = apiError(error);
       if (code === 'INVALID_PHONE') setErrors({ to: messages.phone });
+      if (code === 'NO_CONSENT') setRefused(body.to);
       if ((code === 'MISSING_VARIABLE' || code === 'INVALID_VARIABLE') && details.variable)
         setErrors({ [`var.${details.variable}`]: messages.required });
     } finally {
@@ -219,7 +233,7 @@ export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
                       <SingleSelect value={language} onChange={(value) => set('language', value)}>
                         {languages.map((code) => (
                           <SingleSelectOption key={code} value={code}>
-                            {code}
+                            {languageLabel(code, locale)}
                           </SingleSelectOption>
                         ))}
                       </SingleSelect>
@@ -282,6 +296,30 @@ export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
                   </Box>
                 </Box>
               ) : null}
+              {refused ? (
+                <Notice
+                  variant="warning"
+                  role="alert"
+                  title={t('error.NO_CONSENT', 'The contact has not given consent for this channel.')}
+                  action={
+                    rbac.contacts.read ? (
+                      <LinkButton
+                        tag={NavLink}
+                        to={`/plugins/${PLUGIN_ID}/contacts?phone=${encodeURIComponent(refused)}`}
+                        variant="tertiary"
+                        startIcon={<User />}
+                      >
+                        {t('send.noConsent.open', 'Open contact')}
+                      </LinkButton>
+                    ) : null
+                  }
+                >
+                  {t(
+                    'send.noConsent',
+                    'Record the consent on the contact, then send again. For a test, use your own number.'
+                  )}
+                </Notice>
+              ) : null}
             </Flex>
           </Modal.Body>
           <Modal.Footer>
@@ -290,7 +328,7 @@ export const SendMessageModal = ({ onClose, onSent, defaultPhone = '' }) => {
                 {t('common.cancel', 'Cancel')}
               </Button>
             </Modal.Close>
-            <Button type="submit" startIcon={<PaperPlane />} loading={busy}>
+            <Button type="submit" startIcon={<PaperPlane />} loading={busy} disabled={waiting}>
               {t('send.submit', 'Send')}
             </Button>
           </Modal.Footer>

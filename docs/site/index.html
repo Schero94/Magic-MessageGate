@@ -297,7 +297,8 @@
             <article class="card">
               <h3>Templates with live preview</h3>
               <p>
-                Variables, a preview per channel and the SMS part count. WhatsApp templates are submitted to Meta from
+                Start from a ready text in five languages, insert variables from a menu and add languages under one key.
+                A preview per channel, a test send and the SMS part count. WhatsApp templates are submitted to Meta from
                 Strapi, and their approval status updates by itself.
               </p>
             </article>
@@ -309,8 +310,11 @@
               </p>
             </article>
             <article class="card">
-              <h3>Delivery and read tracking</h3>
-              <p>Every message has a timeline, and failures come with a reason in plain language.</p>
+              <h3>Who got what, and who answered</h3>
+              <p>
+                The log shows the number, the sent text, the status and the replies with the number they came from.
+                Filter it, export it as CSV or read it through the API. Failures come with a reason in plain language.
+              </p>
             </article>
             <article class="card">
               <h3>Fallback chain and routing rules</h3>
@@ -451,10 +455,36 @@
                   width="1440"
                   height="900"
                   loading="lazy"
-                  alt="Message list with status, channel and filters"
+                  alt="Message log with number, sent text, status and reply"
                 />
               </picture>
-              <figcaption>Messages with status, channel and filters</figcaption>
+              <figcaption>Messages: number, text, status and reply</figcaption>
+            </figure>
+            <figure class="shot">
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="./img/message-replies-dark.png" />
+                <img
+                  src="./img/message-replies.png"
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  alt="Message details with the sent text and the replies with their number"
+                />
+              </picture>
+              <figcaption>One message with its replies</figcaption>
+            </figure>
+            <figure class="shot">
+              <picture>
+                <source media="(prefers-color-scheme: dark)" srcset="./img/template-starters-dark.png" />
+                <img
+                  src="./img/template-starters.png"
+                  width="1440"
+                  height="900"
+                  loading="lazy"
+                  alt="Ready texts to start a new template from"
+                />
+              </picture>
+              <figcaption>Ready texts for a new template</figcaption>
             </figure>
             <figure class="shot">
               <picture>
@@ -503,10 +533,10 @@
                   width="1440"
                   height="900"
                   loading="lazy"
-                  alt="Analytics with delivery and read rates"
+                  alt="Analytics with delivery, read and reply rates"
                 />
               </picture>
-              <figcaption>Delivery and read rates</figcaption>
+              <figcaption>Delivery, read and reply rates</figcaption>
             </figure>
             <figure class="shot">
               <picture>
@@ -662,9 +692,13 @@ module.exports = { 'magic-messagegate': { enabled: true, config: sandboxConfig()
           <ul class="checks">
             <li>
               Admin routes need a MessageGate permission (16 actions). The Content API needs an API token; reading inbound
-              text and files is a separate permission.
+              text and files and reading the message log are separate permissions.
             </li>
             <li>Provider secrets are encrypted and never returned. Phone numbers are encrypted and found by a keyed hash.</li>
+            <li>
+              Sent texts are stored encrypted and deleted with the message. One-time codes are never kept, and storing texts
+              can be switched off.
+            </li>
             <li>Webhooks check the provider signature (Meta, Telegram, seven.io, Twilio) and ignore repeats.</li>
             <li>Template variables are plain text, and Telegram HTML is escaped. No URL from user input is fetched.</li>
             <li>

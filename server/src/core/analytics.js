@@ -22,12 +22,44 @@ function createAnalytics(ctx) {
     const read = Number(group.read || 0);
     return {
       ...group,
+      replyRate: sent ? Math.round((Number(group.replied || 0) / sent) * 1000) / 10 : null,
       deliveryRate: sent ? Math.round((delivered / sent) * 1000) / 10 : null,
       readRate: delivered ? Math.round((read / delivered) * 1000) / 10 : null,
     };
   }
 
+  /** @returns {object} Subquery with the ids of messages that got a reply. */
+  const repliedIds = () => ctx.knex(T.inbound).whereNotNull('reply_to_message_id').distinct('reply_to_message_id');
+
   return {
+    /**
+     * How often each template was sent and answered, for the template list.
+     *
+     * @param {number} [days]
+     * @returns {Promise<Map<number, {sent: number, replied: number, lastUsedAt: number}>>} By internal template id.
+     */
+    async templateUsage(days = 30) {
+      const base = () =>
+        ctx
+          .knex(T.messages)
+          .whereNotNull('template_id')
+          .whereNotNull('sent_at')
+          .andWhere('created_at', '>=', ctx.now() - days * 86_400_000)
+          .select('template_id')
+          .groupBy('template_id');
+      const [sent, replied] = await Promise.all([
+        base().count({ total: '*' }).max({ last_at: 'sent_at' }),
+        base().count({ total: '*' }).whereIn('id', repliedIds()),
+      ]);
+      const answers = new Map(replied.map((r) => [r.template_id, Number(r.total)]));
+      return new Map(
+        sent.map((r) => [
+          r.template_id,
+          { sent: Number(r.total), replied: answers.get(r.template_id) || 0, lastUsedAt: Number(r.last_at) },
+        ])
+      );
+    },
+
     /**
      * @param {{from?: number, to?: number}} range
      * @returns {Promise<object>}
@@ -54,6 +86,16 @@ function createAnalytics(ctx) {
             typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v === null ? 0 : v,
           ])
         );
+      // Messages with at least one reply (a separate query: subqueries inside
+      // aggregates are not portable).
+      const answered = () => base().whereIn('id', repliedIds());
+      const [{ total: repliedTotal }] = await answered().count({ total: '*' });
+      const repliedBy = async (column) => {
+        const rows = await answered().whereNotNull(column).select(column).count({ total: '*' }).groupBy(column);
+        return new Map(rows.map((r) => [r[column], Number(r.total)]));
+      };
+      const repliedByChannel = await repliedBy('channel');
+      const repliedByTemplate = await repliedBy('template_key');
       const [totals] = await sums(base());
       const byChannel = await sums(base().select('channel')).groupBy('channel');
       const byTemplate = await sums(base().select('template_key').whereNotNull('template_key'))
@@ -86,9 +128,9 @@ function createAnalytics(ctx) {
         .groupBy('status');
       return {
         range: { from: start, to: end },
-        totals: rates(num(totals)),
-        byChannel: byChannel.map((r) => rates(num(r))),
-        byTemplate: byTemplate.map((r) => rates(num(r))),
+        totals: rates({ ...num(totals), replied: Number(repliedTotal) }),
+        byChannel: byChannel.map((r) => rates({ ...num(r), replied: repliedByChannel.get(r.channel) || 0 })),
+        byTemplate: byTemplate.map((r) => rates({ ...num(r), replied: repliedByTemplate.get(r.template_key) || 0 })),
         failures: failures.map((r) => ({ code: r.error_code || 'UNKNOWN', total: Number(r.total) })),
         fallbacks: {
           total: fallbacks.reduce((n, r) => n + Number(r.total), 0),

@@ -192,7 +192,7 @@ test('messages section: StrictMode mount, one live list request, detail and send
     permissions: ALL,
     async whileMounted() {
       assert.match(document.body.textContent, /\+49 151 •••• 0189/);
-      await click(button('Open details'));
+      await click(button('Open details: +49 151 •••• 0189'));
       assert.match(document.body.textContent, /Message details/);
       assert.match(document.body.textContent, /Timeline/);
       await click(button('Close'));
@@ -203,6 +203,64 @@ test('messages section: StrictMode mount, one live list request, detail and send
   assert.equal(live(result.mountCalls, `${API}/messages`).length, 1, 'one list request survives');
   assert.equal(live(result.calls, `${API}/messages/msg000000001`).length, 1);
   assert.equal(mutations(result.calls).length, 0, 'no mutation');
+});
+
+test('messages: replies with their number, deep link, and the filters in the request', async () => {
+  pageRoutes();
+  const answered = message({
+    status: 'delivered',
+    errorCode: null,
+    recipient: { id: 'ct0000000001', phone: '+4915123450189', phoneMasked: '+491•••89' },
+    account: { id: 'acc000000001', name: 'Support number', sender: '+49301234567' },
+    content: { text: 'Order A-1 is on its way.', buttons: ['Thanks'], attachment: null },
+    replies: { count: 1, lastAt: iso(2) },
+  });
+  network.on('GET', `${API}/messages`, { data: { results: [answered], pagination: pagination(1) } });
+  network.on('GET', `${API}/templates`, { data: [template()] });
+  network.on('GET', `${API}/messages/msg000000001`, {
+    data: {
+      ...answered,
+      replies: {
+        count: 1,
+        lastAt: iso(2),
+        items: [
+          {
+            id: 'in0000000001',
+            kind: 'text',
+            text: 'When does it arrive?',
+            contact: { phone: '+4915123450189', phoneMasked: '+491•••89' },
+            account: { id: 'acc000000001', name: 'Support number', sender: '+49301234567' },
+            replyMatch: 'recent',
+            receivedAt: iso(2),
+          },
+        ],
+      },
+    },
+  });
+  const result = await checkStrictEntry(<Plugin />, {
+    path: `${BASE}?message=msg000000001&replies=yes&template=order_shipped&range=all`,
+    permissions: ALL,
+    async whileMounted() {
+      const text = document.body.textContent;
+      assert.match(text, /1 reply/);
+      const dialog = document.querySelector('[role="dialog"]').textContent;
+      assert.match(dialog, /Order A-1 is on its way\./);
+      assert.match(dialog, /Replies \(1\)/);
+      assert.match(dialog, /\+4915123450189/);
+      assert.match(dialog, /When does it arrive\?/);
+      assert.match(dialog, /Matched by time/);
+      assert.match(dialog, /Received by Support number \(\+49301234567\)/);
+      assert.ok(button('Open conversation'));
+      await click(button('Close'));
+      assert.equal(document.querySelector('[role="dialog"]'), null, 'closing removes ?message');
+    },
+  });
+  const [list] = live(result.mountCalls, `${API}/messages`);
+  const query = new URL(list.path, 'http://localhost').searchParams;
+  assert.equal(query.get('replied'), 'true');
+  assert.equal(query.get('templateKey'), 'order_shipped');
+  assert.equal(query.get('message'), null);
+  assert.equal(live(result.calls, `${API}/messages/msg000000001`).length, 1);
 });
 
 test('inbox list and conversation: StrictMode mount and clean unmount', async () => {
@@ -302,6 +360,7 @@ test('templates section and template editor: StrictMode mount and clean unmount'
   assert.equal(live(list.mountCalls, `${API}/templates`).length, 1);
 
   pageRoutes();
+  network.on('GET', `${API}/templates`, { data: [template()] });
   network.on('GET', `${API}/templates/tpl000000001`, { data: template() });
   network.on('GET', `${API}/accounts`, { data: [account()] });
   const editor = await checkStrictEntry(<Plugin />, {
@@ -314,7 +373,82 @@ test('templates section and template editor: StrictMode mount and clean unmount'
 
   pageRoutes();
   network.on('GET', `${API}/accounts`, { data: [account()] });
-  await checkStrictEntry(<Plugin />, { path: `${BASE}/templates/new`, permissions: ALL });
+  const picker = await checkStrictEntry(<Plugin />, { path: `${BASE}/templates/new`, permissions: ALL });
+  assert.match(picker.html, /Appointment reminder/);
+  assert.match(picker.html, /Start empty/);
+
+  pageRoutes();
+  network.on('GET', `${API}/accounts`, { data: [account()] });
+  await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/new`,
+    permissions: ALL,
+    async whileMounted() {
+      await click(button('Use Appointment reminder'));
+      assert.equal(document.querySelector('input[name="key"]').value, 'appointment_reminder');
+      assert.match(document.querySelector('textarea').value, /reminder of your appointment/);
+      assert.equal(document.querySelector('input[name="content.buttons.0.text"]').value, 'Confirm');
+    },
+  });
+});
+
+test('template copy and new version start from the source template', async () => {
+  const source = template({ approvalStatus: 'APPROVED', content: { body: 'Hello {{first_name}}' } });
+  const setup = () => {
+    pageRoutes();
+    network.on('GET', `${API}/templates`, { data: [source] });
+    network.on('GET', `${API}/templates/tpl000000001`, { data: source });
+    network.on('GET', `${API}/accounts`, { data: [account()] });
+  };
+  setup();
+  await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/new?from=tpl000000001`,
+    permissions: ALL,
+    async whileMounted() {
+      assert.equal(document.querySelector('input[name="name"]').value, 'Copy of Order shipped');
+      assert.equal(document.querySelector('input[name="key"]').value, 'order_shipped_copy');
+    },
+  });
+  setup();
+  const version = await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/new?from=tpl000000001&as=variant`,
+    permissions: ALL,
+    async whileMounted() {
+      const key = document.querySelector('input[name="key"]');
+      assert.equal(key.value, 'order_shipped');
+      assert.equal(key.disabled, true);
+      // Same channel and language as the source: refused before the request.
+      await click(button('Save'));
+      assert.match(document.body.textContent, /This key already has a version for this channel and language\./);
+    },
+    allowLeaks: [TOAST_LISTENER],
+  });
+  assert.equal(mutations(version.calls).length, 0);
+});
+
+test('template editor: a created template opens without asking to leave the page', async () => {
+  pageRoutes();
+  const created = template({ id: 'tpl000000009', name: 'Order shipped', approvalStatus: 'APPROVED' });
+  network.on('GET', `${API}/templates`, { data: [created] });
+  network.on('GET', `${API}/templates/tpl000000009`, { data: created });
+  network.on('GET', `${API}/accounts`, { data: [account()] });
+  network.on('POST', `${API}/templates`, { data: created });
+  const result = await checkStrictEntry(<Plugin />, {
+    path: `${BASE}/templates/new?starter=order_shipped&channel=whatsapp&language=en`,
+    permissions: ALL,
+    async whileMounted() {
+      await click(button('Save'));
+      assert.doesNotMatch(document.body.textContent, /leave this page/i);
+      assert.equal(document.querySelector('h1').textContent, 'Order shipped');
+      assert.ok(button('Send a test'), 'the saved template is open');
+      // The open template is the source of the version, not the version itself.
+      await click(document.querySelector('a[href*="as=variant"]'));
+      assert.equal(document.querySelector('h1').textContent, 'New version of Order shipped');
+      assert.equal(button('Send a test'), null);
+      assert.equal(document.querySelector('input[name="key"]').disabled, true);
+    },
+    allowLeaks: [TOAST_LISTENER],
+  });
+  assert.equal(mutations(result.calls).length, 1);
 });
 
 test('contacts section: contact details and number check dialogs', async () => {
@@ -327,7 +461,7 @@ test('contacts section: contact details and number check dialogs', async () => {
     permissions: ALL,
     async whileMounted() {
       assert.match(document.body.textContent, /\+49 151 •••• 0189/);
-      await click(button('Open +49 151 •••• 0189'));
+      await click(button('Open contact: +49 151 •••• 0189'));
       assert.ok(document.querySelector('[role="dialog"]'), 'contact dialog is open');
       await click(button('Close'));
       await click(button('Check a number'));

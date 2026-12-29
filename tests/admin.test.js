@@ -102,7 +102,7 @@ test('source contract: sections are RBAC gated and destructive actions use Confi
     assert.match(app, new RegExp(`rbac\\.${group}\\.read`), `App does not gate ${group}`);
   for (const rel of [
     'pages/Accounts/index.jsx',
-    'pages/Templates/index.jsx',
+    'pages/Templates/TemplateList.jsx',
     'pages/Messages/MessageDetailModal.jsx',
     'pages/Contacts/ContactDetailModal.jsx',
   ])
@@ -445,4 +445,15 @@ test('providers: Twilio asks for the sender first and keeps rarely needed keys u
   assert.equal(pr.advancedOpen(fields, {}, {}, { webhookKeySecret: 'invalid' }), true, 'open when it holds an error');
   assert.equal(pr.advancedOpen(fields, {}, {}, { accountSid: 'required' }), false, 'other errors keep it closed');
   assert.equal(pr.advancedOpen(pr.fieldsFor('seven'), { apiKey: 'x' }), false, 'providers without advanced fields');
+});
+
+test('the phone filter reads its plus sign back from the address bar', async () => {
+  const { phoneFilter } = await load('utils/contacts.mjs');
+  // Strapi writes "?phone=+49 …" unencoded, and a "+" in a query string means a space.
+  const read = new URLSearchParams('phone=+49 1555 0100103').get('phone');
+  assert.equal(read, ' 49 1555 0100103');
+  assert.equal(phoneFilter(read), '+49 1555 0100103');
+  assert.equal(phoneFilter('+49 1555 0100103'), '+49 1555 0100103');
+  assert.equal(phoneFilter('0151 2345678'), '0151 2345678');
+  for (const none of [undefined, null, '', ['+49']]) assert.equal(phoneFilter(none), '');
 });

@@ -1,46 +1,39 @@
 import { useCallback, useState } from 'react';
-import {
-  Box,
-  Button,
-  Field,
-  Flex,
-  Grid,
-  IconButton,
-  SingleSelect,
-  SingleSelectOption,
-  Table,
-  TextInput,
-  Tbody,
-  Td,
-  Th,
-  Thead,
-  Tr,
-  Typography,
-  VisuallyHidden,
-} from '@strapi/design-system';
-import { ArrowClockwise, Eye, Message, PaperPlane, Search } from '@strapi/icons';
+import { Button, Flex } from '@strapi/design-system';
+import { ArrowClockwise, Cross, Download, Message, PaperPlane } from '@strapi/icons';
 import { Pagination, useQueryParams } from '@strapi/strapi/admin';
 
-import { RelativeTime } from '../../components/ui/RelativeTime';
-import { ContactName } from '../../components/ui/ContactName';
+import { Notice } from '../../components/ui/Notice';
 import { SectionFrame } from '../../components/ui/SectionFrame';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
-import { MessageStatusBadge } from '../../components/ui/StatusBadge';
 import { useApi } from '../../hooks/useApi';
 import { useLoad } from '../../hooks/useLoad';
 import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useReturnFocus } from '../../hooks/useReturnFocus';
 import { useT } from '../../hooks/useT';
-import { CHANNELS, MESSAGE_STATUSES, channelLabels, statusLabels } from '../../utils/channels';
+import { contactName, phoneFilter } from '../../utils/contacts.mjs';
 import { rangeFor } from '../../utils/format.mjs';
+import { messageFilters, messageId } from '../../utils/messages.mjs';
 import { MessageDetailModal } from './MessageDetailModal';
+import { MessageFilters, RANGES } from './MessageFilters';
+import { MessageList } from './MessageList';
 import { SendMessageModal } from './SendMessageModal';
+import { useMessageExport } from './useMessageExport';
 
-const RANGES = ['today', '7d', '30d', 'all'];
+const NO_FILTERS = {
+  status: undefined,
+  channel: undefined,
+  phone: undefined,
+  contactId: undefined,
+  template: undefined,
+  replies: undefined,
+  range: undefined,
+};
 
 /**
- * Outbox: every message with status, filters and a detail view with the
- * delivery timeline and recovery actions.
+ * Message log: who got which message, how far it came and whether the
+ * contact answered. The open message is part of the URL (`?message=…`), so
+ * it can be linked.
  *
  * @returns {JSX.Element} Messages section.
  */
@@ -50,129 +43,103 @@ export const MessagesPage = () => {
   const api = useApi();
   const rbac = useMgRBAC();
   const [{ query }, setQuery] = useQueryParams({ page: 1, pageSize: 25 });
-  const [phoneInput, setPhoneInput] = useState(query.phone || '');
-  const [openId, setOpenId] = useState(null);
   const [sendOpen, setSendOpen] = useState(false);
+  // Remounts the filter bar on reset, which clears the typed number.
+  const [resets, setResets] = useState(0);
+  const { busy: exporting, exportCsv } = useMessageExport();
 
-  const status = query.status || 'all';
-  const channel = query.channel || 'all';
-  const range = query.range || '30d';
+  const { status, channel, contactId, template, replies } = query;
+  const phone = phoneFilter(query.phone);
+  const range = RANGES.includes(query.range) ? query.range : '30d';
   const page = Number(query.page) || 1;
   const pageSize = Number(query.pageSize) || 25;
-  const phone = query.phone || '';
+  const openId = messageId(query.message);
 
-  const loader = useCallback(() => {
-    const params = { page, pageSize };
-    if (status !== 'all') params.status = status;
-    if (channel !== 'all') params.channel = channel;
-    if (phone) params.phone = phone;
-    if (range !== 'all') params.from = rangeFor(range).from;
-    return api.get('/messages', params);
-  }, [api, page, pageSize, status, channel, range, phone]);
+  const filters = useCallback(
+    () =>
+      messageFilters(
+        { status, channel, phone, contactId, template, replies },
+        range === 'all' ? undefined : rangeFor(range).from
+      ),
+    [status, channel, phone, contactId, template, replies, range]
+  );
+  const loader = useCallback(
+    () => api.get('/messages', { page, pageSize, ...filters() }),
+    [api, page, pageSize, filters]
+  );
   const { data, error, isLoading, reload } = useLoad(loader);
 
-  const setFilter = (key, value) => setQuery({ [key]: value === 'all' ? undefined : value, page: 1 });
-  const channels = channelLabels(t);
-  const statuses = statusLabels(t);
-  const rangeLabels = {
-    today: t('range.today', 'Today'),
-    '7d': t('range.7d', 'Last 7 days'),
-    '30d': t('range.30d', 'Last 30 days'),
-    all: t('range.all', 'All time'),
-  };
   const results = data?.results || [];
-  const filtered = status !== 'all' || channel !== 'all' || Boolean(phone) || range !== '30d';
+  const filtered = Object.keys(messageFilters(query)).length > 0 || range !== '30d';
+  const open = (id) => {
+    if (!openId) focus.remember();
+    setQuery({ message: id });
+  };
+  const openSend = () => {
+    focus.remember();
+    setSendOpen(true);
+  };
+  const reset = () => {
+    setResets((n) => n + 1);
+    setQuery({ ...NO_FILTERS, page: 1 });
+  };
 
   return (
     <SectionFrame
       title={t('messages.title', 'Messages')}
-      subtitle={t('messages.subtitle', 'Every message with its delivery status. Open one to see the timeline.')}
+      subtitle={t(
+        'messages.subtitle',
+        'Who got which message, whether it arrived and what they answered. Open one for the full history.'
+      )}
       busy={isLoading}
       primaryAction={
         rbac.messages.send ? (
-          <Button
-            startIcon={<PaperPlane />}
-            onClick={() => {
-              focus.remember();
-              setSendOpen(true);
-            }}
-          >
+          <Button startIcon={<PaperPlane />} onClick={openSend}>
             {t('messages.send', 'Send message')}
           </Button>
         ) : null
       }
       secondaryAction={
-        <Button variant="tertiary" startIcon={<ArrowClockwise />} onClick={reload} loading={isLoading}>
-          {t('common.refresh', 'Refresh')}
-        </Button>
+        <Flex gap={2} wrap="wrap">
+          <Button variant="tertiary" startIcon={<ArrowClockwise />} onClick={reload} loading={isLoading}>
+            {t('common.refresh', 'Refresh')}
+          </Button>
+          {rbac.contacts.export ? (
+            <Button
+              variant="tertiary"
+              startIcon={<Download />}
+              onClick={() => exportCsv(filters())}
+              loading={exporting}
+              disabled={!results.length}
+            >
+              {t('messages.export', 'Export CSV')}
+            </Button>
+          ) : null}
+        </Flex>
       }
     >
-      <Box background="neutral0" hasRadius shadow="filterShadow" padding={4}>
-        <Grid.Root gap={4}>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="status">
-              <Field.Label>{t('messages.filter.status', 'Status')}</Field.Label>
-              <SingleSelect value={status} onChange={(value) => setFilter('status', value)}>
-                <SingleSelectOption value="all">{t('messages.filter.allStatuses', 'All statuses')}</SingleSelectOption>
-                {MESSAGE_STATUSES.map((s) => (
-                  <SingleSelectOption key={s} value={s}>
-                    {statuses[s]}
-                  </SingleSelectOption>
-                ))}
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="channel">
-              <Field.Label>{t('messages.filter.channel', 'Channel')}</Field.Label>
-              <SingleSelect value={channel} onChange={(value) => setFilter('channel', value)}>
-                <SingleSelectOption value="all">{t('messages.filter.allChannels', 'All channels')}</SingleSelectOption>
-                {CHANNELS.map((c) => (
-                  <SingleSelectOption key={c} value={c}>
-                    {channels[c]}
-                  </SingleSelectOption>
-                ))}
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <Field.Root name="range">
-              <Field.Label>{t('messages.filter.range', 'Created')}</Field.Label>
-              <SingleSelect value={range} onChange={(value) => setQuery({ range: value, page: 1 })}>
-                {RANGES.map((r) => (
-                  <SingleSelectOption key={r} value={r}>
-                    {rangeLabels[r]}
-                  </SingleSelectOption>
-                ))}
-              </SingleSelect>
-            </Field.Root>
-          </Grid.Item>
-          <Grid.Item col={3} s={6} xs={12} direction="column" alignItems="stretch">
-            <form
-              role="search"
-              style={{ width: '100%' }}
-              onSubmit={(event) => {
-                event.preventDefault();
-                setFilter('phone', phoneInput.trim() || 'all');
-              }}
+      <MessageFilters key={resets} query={query} onChange={(patch) => setQuery({ ...patch, page: 1 })} />
+
+      {contactId ? (
+        <Notice
+          action={
+            <Button
+              variant="tertiary"
+              size="S"
+              startIcon={<Cross />}
+              onClick={() => setQuery({ contactId: undefined, page: 1 })}
             >
-              <Field.Root name="phone">
-                <Field.Label>{t('messages.filter.phone', 'Phone number')}</Field.Label>
-                <TextInput
-                  type="search"
-                  value={phoneInput}
-                  startAction={<Search aria-hidden />}
-                  placeholder={t('messages.filter.phonePlaceholder', '+49 151 …, then Enter')}
-                  onChange={(event) => {
-                    setPhoneInput(event.target.value);
-                    if (!event.target.value && phone) setFilter('phone', 'all');
-                  }}
-                />
-              </Field.Root>
-            </form>
-          </Grid.Item>
-        </Grid.Root>
-      </Box>
+              {t('messages.contactFilter.clear', 'Show all contacts')}
+            </Button>
+          }
+        >
+          {contactName(results[0]?.recipient)
+            ? t('messages.contactFilter.named', 'Only messages to {contact}.', {
+                contact: contactName(results[0].recipient),
+              })
+            : t('messages.contactFilter', 'Only messages to one contact.')}
+        </Notice>
+      ) : null}
 
       {error && !data ? (
         <ErrorState error={error} onRetry={reload} />
@@ -191,23 +158,11 @@ export const MessagesPage = () => {
           }
           action={
             filtered ? (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setPhoneInput('');
-                  setQuery({ page: 1, status: undefined, channel: undefined, phone: undefined, range: undefined });
-                }}
-              >
+              <Button variant="secondary" onClick={reset}>
                 {t('messages.empty.reset', 'Reset filters')}
               </Button>
             ) : rbac.messages.send ? (
-              <Button
-                startIcon={<PaperPlane />}
-                onClick={() => {
-                  focus.remember();
-                  setSendOpen(true);
-                }}
-              >
+              <Button startIcon={<PaperPlane />} onClick={openSend}>
                 {t('messages.sendTest', 'Send a test message')}
               </Button>
             ) : undefined
@@ -215,86 +170,7 @@ export const MessagesPage = () => {
         />
       ) : (
         <Flex direction="column" alignItems="stretch" gap={4}>
-          <Table colCount={6} rowCount={results.length + 1}>
-            <Thead>
-              <Tr>
-                <Th>
-                  <Typography variant="sigma">{t('messages.col.recipient', 'Recipient')}</Typography>
-                </Th>
-                <Th>
-                  <Typography variant="sigma">{t('messages.col.channel', 'Channel')}</Typography>
-                </Th>
-                <Th>
-                  <Typography variant="sigma">{t('messages.col.template', 'Template')}</Typography>
-                </Th>
-                <Th>
-                  <Typography variant="sigma">{t('messages.col.status', 'Status')}</Typography>
-                </Th>
-                <Th>
-                  <Typography variant="sigma">{t('messages.col.created', 'Created')}</Typography>
-                </Th>
-                <Th>
-                  <VisuallyHidden>{t('common.actions', 'Actions')}</VisuallyHidden>
-                </Th>
-              </Tr>
-            </Thead>
-            <Tbody>
-              {results.map((m) => (
-                <Tr
-                  key={m.id}
-                  onClick={() => {
-                    focus.remember();
-                    setOpenId(m.id);
-                  }}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <Td>
-                    <ContactName contact={m.recipient} fallback={t('messages.erased', 'Erased contact')} />
-                  </Td>
-                  <Td>
-                    <Typography textColor="neutral800">
-                      {channels[m.channel] || m.channel}
-                      {m.fallbackOf ? ` · ${t('messages.fallback', 'fallback')}` : ''}
-                    </Typography>
-                  </Td>
-                  <Td>
-                    <Typography textColor="neutral800">
-                      {m.templateKey || t('messages.freeText', 'Free text')}
-                    </Typography>
-                  </Td>
-                  <Td>
-                    <Flex gap={2} wrap="wrap">
-                      <MessageStatusBadge status={m.status} />
-                      {m.errorCode ? (
-                        <Typography variant="pi" textColor="neutral600" style={{ overflowWrap: 'anywhere' }}>
-                          {m.errorCode}
-                        </Typography>
-                      ) : null}
-                    </Flex>
-                  </Td>
-                  <Td>
-                    <Typography textColor="neutral800">
-                      <RelativeTime value={m.createdAt} />
-                    </Typography>
-                  </Td>
-                  <Td onClick={(event) => event.stopPropagation()}>
-                    <Flex justifyContent="flex-end">
-                      <IconButton
-                        label={t('messages.open', 'Open details')}
-                        variant="ghost"
-                        onClick={() => {
-                          focus.remember();
-                          setOpenId(m.id);
-                        }}
-                      >
-                        <Eye />
-                      </IconButton>
-                    </Flex>
-                  </Td>
-                </Tr>
-              ))}
-            </Tbody>
-          </Table>
+          <MessageList messages={results} onOpen={open} />
           <Pagination.Root pageCount={data.pagination.pageCount} total={data.pagination.total} defaultPageSize={25}>
             <Pagination.PageSize />
             <Pagination.Links />
@@ -304,9 +180,11 @@ export const MessagesPage = () => {
 
       {openId ? (
         <MessageDetailModal
+          key={openId}
           id={openId}
+          onOpen={open}
           onClose={() => {
-            setOpenId(null);
+            setQuery({ message: undefined });
             focus.restore();
           }}
           onChanged={reload}

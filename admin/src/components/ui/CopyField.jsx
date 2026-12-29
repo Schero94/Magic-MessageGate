@@ -1,6 +1,6 @@
 import { Field, TextInput } from '@strapi/design-system';
 import { Duplicate } from '@strapi/icons';
-import { useClipboard, useNotification } from '@strapi/strapi/admin';
+import { useCopy } from '../../hooks/useCopy';
 import { useT } from '../../hooks/useT';
 
 /**
@@ -11,17 +11,7 @@ import { useT } from '../../hooks/useT';
  */
 export const CopyField = ({ name, label, value, hint }) => {
   const t = useT();
-  const { copy } = useClipboard();
-  const { toggleNotification } = useNotification();
-  const onCopy = async () => {
-    const ok = await copy(value);
-    toggleNotification({
-      type: ok ? 'success' : 'warning',
-      message: ok
-        ? t('common.copied', 'Copied to the clipboard.')
-        : t('common.copyFailed', 'Copying failed. Select the text and copy it by hand.'),
-    });
-  };
+  const copy = useCopy();
   return (
     <Field.Root name={name} hint={hint}>
       <Field.Label>{label}</Field.Label>
@@ -30,7 +20,7 @@ export const CopyField = ({ name, label, value, hint }) => {
         readOnly
         onFocus={(event) => event.target.select()}
         endAction={
-          <Field.Action label={t('common.copyLabel', 'Copy {label}', { label })} onClick={onCopy}>
+          <Field.Action label={t('common.copyLabel', 'Copy {label}', { label })} onClick={() => copy(value)}>
             <Duplicate />
           </Field.Action>
         }

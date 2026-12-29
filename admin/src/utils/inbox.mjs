@@ -118,7 +118,7 @@ export function canReplyFreeText(target, whatsappWindowOpen) {
 /**
  * Query parameters for `GET /inbound` from the URL filters.
  *
- * @param {{page?: unknown, pageSize?: unknown, channel?: string, kind?: string, state?: string, read?: string}} query - URL query.
+ * @param {{page?: unknown, pageSize?: unknown, channel?: string, kind?: string, state?: string, read?: string, phone?: string}} query - URL query.
  * @returns {Record<string, string | number>} API params.
  */
 export function inboundParams(query = {}) {
@@ -128,5 +128,6 @@ export function inboundParams(query = {}) {
   if (query.state === 'processed') params.processed = 'true';
   if (query.state === 'open') params.processed = 'false';
   if (query.read === 'unread') params.unread = 'true';
+  if (query.phone) params.phone = query.phone;
   return params;
 }

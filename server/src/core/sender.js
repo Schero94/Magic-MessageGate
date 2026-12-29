@@ -10,6 +10,7 @@ const { MessageGateError } = require('../utils/errors');
 const { hashValue } = require('../utils/crypto');
 const { parsePhone } = require('../utils/phone');
 const engine = require('../utils/template-engine');
+const { isSensitive, telegramText } = require('./message-content');
 
 /**
  * Reply buttons on a free-text message (WhatsApp interactive, Telegram
@@ -59,6 +60,8 @@ const sendSchema = z
     idempotencyKey: z.string().trim().min(1).max(200).optional(),
     notAfter: z.union([z.date(), z.string().datetime({ offset: true }), z.number().int().positive()]).optional(),
     transactional: z.boolean().default(false),
+    // false: do not keep the text of this message in the log (codes, passwords).
+    logText: z.boolean().default(true),
     tags: z.array(z.string().max(40)).max(10).default([]),
     accountId: z.string().max(32).optional(),
     priority: z.enum(['high', 'normal', 'low']).default('normal'),
@@ -235,6 +238,7 @@ function createSender(ctx, deps) {
       } catch (error) {
         throw new MessageGateError(error.code || 'INVALID_VARIABLE', undefined, error.details);
       }
+      if (channel === 'telegram') rendered.html = rendered.payload.text;
     } else {
       const text = engine.clean(seed.text);
       if (channel === 'whatsapp') {
@@ -291,6 +295,30 @@ function createSender(ctx, deps) {
     const url = await link();
     const room = 1600 - url.length - 1;
     return { ...rendered, payload: { text: `${engine.safeSlice(payload.text, room)}\n${url}` } };
+  }
+
+  /**
+   * What the message log keeps of a message, or null when nothing may be kept:
+   * switched off in the settings or for this message, or a one-time code.
+   *
+   * @param {string} channel
+   * @param {object|null} template
+   * @param {object} seed
+   * @param {object} rendered - Result of `renderFor`.
+   * @param {object|null} file - Resolved attachment.
+   * @param {object} settings
+   * @returns {Promise<{text: string|null, buttons: string[], attachment: object|null}|null>}
+   */
+  async function logContent(channel, template, seed, rendered, file, settings) {
+    if (!settings.retention.storeText || seed.logText === false || isSensitive(template)) return null;
+    // An SMS fallback of a WhatsApp authentication template carries the code too.
+    if (template && (await deps.templates.isAuthenticationKey(template.key))) return null;
+    const buttons = template ? template.content.buttons || [] : seed.buttons || [];
+    return {
+      text: channel === 'telegram' && template ? telegramText(rendered.html) : (rendered.preview ?? null),
+      buttons: buttons.map((b) => b.text || b.title).filter(Boolean),
+      attachment: file ? { filename: file.filename || null, mimeType: file.mimeType || null } : null,
+    };
   }
 
   /**
@@ -376,6 +404,7 @@ function createSender(ctx, deps) {
         contactId: contact.id,
         to: check.to,
         payload: rendered.payload,
+        content: await logContent(channel, check.template, seed, rendered, file, settings),
         seed: { ...seed, chain: chain.slice(i + 1) },
         notAfter: options.notAfter,
         notAfterFixed: options.notAfterFixed,
@@ -460,6 +489,7 @@ function createSender(ctx, deps) {
     buttons: data.buttons || null,
     attachment: data.attachment || null,
     transactional: data.transactional,
+    logText: data.logText,
     email: data.email || null,
     accountId: data.accountId || null,
     tags: data.tags,

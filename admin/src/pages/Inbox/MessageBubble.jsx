@@ -8,7 +8,7 @@ import { RelativeTime } from '../../components/ui/RelativeTime';
 import { MessageStatusBadge, ToneBadge } from '../../components/ui/StatusBadge';
 import { useT } from '../../hooks/useT';
 import { channelLabels } from '../../utils/channels';
-import { coordinates, osmUrl } from '../../utils/inbox.mjs';
+import { coordinates, excerpt, osmUrl } from '../../utils/inbox.mjs';
 import { InboundMedia } from './InboundMedia';
 
 /*
@@ -115,8 +115,8 @@ const InboundContent = ({ item }) => {
 };
 
 /**
- * Content of an outbound message. The server removes the text after
- * delivery (privacy by design): then the template key or a note is shown.
+ * Content of an outbound message. Without a kept text (one-time codes,
+ * storing switched off) the template key or a note is shown.
  *
  * @param {{ item: object }} props - Conversation item.
  * @returns {JSX.Element} Content.
@@ -131,13 +131,13 @@ const OutboundContent = ({ item }) => {
           {t('inbox.outbound.template', 'Template {key}', { key: item.templateKey })}
         </Typography>
         <Typography variant="pi" textColor="neutral600">
-          {t('inbox.outbound.removed', 'Content removed after delivery.')}
+          {t('inbox.outbound.removed', 'The text was not kept.')}
         </Typography>
       </Flex>
     );
   return (
     <Typography variant="pi" textColor="neutral600">
-      {t('inbox.outbound.removed', 'Content removed after delivery.')}
+      {t('inbox.outbound.removed', 'The text was not kept.')}
     </Typography>
   );
 };
@@ -151,10 +151,11 @@ const OutboundContent = ({ item }) => {
  * @param {object} props - Props.
  * @param {object} props.item - Conversation item (`direction`, `id`, `channel`, `kind`, `text`, `media`, `status`, `at`, …).
  * @param {boolean} props.canManage - The admin may mark inbound messages processed.
+ * @param {object} [props.answered] - Outbound item this inbound message answers, when it is part of the conversation.
  * @param {(id: string) => Promise<void>} props.onMarkProcessed - Marks it processed; throws on failure.
  * @returns {JSX.Element} List item.
  */
-export const MessageBubble = ({ item, canManage, onMarkProcessed }) => {
+export const MessageBubble = ({ item, answered, canManage, onMarkProcessed }) => {
   const t = useT();
   const channels = channelLabels(t);
   const [busy, setBusy] = useState(false);
@@ -192,13 +193,31 @@ export const MessageBubble = ({ item, canManage, onMarkProcessed }) => {
             <RelativeTime value={item.at} />
           </Typography>
 
-          {inbound ? <InboundContent item={item} /> : <OutboundContent item={item} />}
-
           {inbound && item.replyTo ? (
-            <Typography variant="pi" textColor="neutral600">
-              {t('inbox.replyTo', 'Answer to a message sent from MessageGate')}
-            </Typography>
+            <Box
+              background="neutral100"
+              borderColor="primary500"
+              borderStyle="none none none solid"
+              borderWidth="3px"
+              paddingLeft={3}
+              paddingRight={3}
+              paddingTop={2}
+              paddingBottom={2}
+            >
+              <Typography variant="pi" fontWeight="semiBold" textColor="neutral700" tag="p">
+                {item.replyMatch === 'recent'
+                  ? t('inbox.replyTo.recent', 'Probably answers')
+                  : t('inbox.replyTo.quoted', 'Answers')}
+              </Typography>
+              <MessageText variant="pi" textColor="neutral600">
+                {excerpt(answered?.text, 120) ||
+                  answered?.templateKey ||
+                  t('inbox.replyTo', 'Answer to a message sent from MessageGate')}
+              </MessageText>
+            </Box>
           ) : null}
+
+          {inbound ? <InboundContent item={item} /> : <OutboundContent item={item} />}
 
           <Flex gap={2} wrap="wrap" alignItems="center">
             {inbound ? (

@@ -33,3 +33,29 @@ export function progressSteps(message) {
     { key: 'read', at: message.readAt ?? null },
   ].map((step) => ({ ...step, done: Boolean(step.at) }));
 }
+
+/** Id of a message in the URL (`?message=…`). */
+const MESSAGE_ID = /^[a-z0-9]{6,32}$/;
+
+/**
+ * @param {unknown} value - URL parameter.
+ * @returns {string | null} A usable message id.
+ */
+export const messageId = (value) => (MESSAGE_ID.test(String(value || '')) ? String(value) : null);
+
+/**
+ * API filters of the message list from the URL query.
+ *
+ * @param {Record<string, string | undefined>} query - URL query.
+ * @param {number} [from] - Start of the chosen period, epoch milliseconds.
+ * @returns {Record<string, string | number>} Parameters without paging.
+ */
+export function messageFilters(query = {}, from) {
+  const params = {};
+  for (const key of ['status', 'channel', 'phone', 'contactId']) if (query[key]) params[key] = query[key];
+  if (query.template) params.templateKey = query.template;
+  if (query.replies === 'yes') params.replied = 'true';
+  if (query.replies === 'no') params.replied = 'false';
+  if (from) params.from = from;
+  return params;
+}

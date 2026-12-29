@@ -77,7 +77,7 @@ export const LookupModal = ({ onClose, onOpenContact, onChanged }) => {
 
   if (sendOpen)
     return (
-      <SendMessageModal defaultPhone={result?.e164 || phone} onClose={() => setSendOpen(false)} onSent={onChanged} />
+      <SendMessageModal initial={{ to: result?.e164 || phone }} onClose={() => setSendOpen(false)} onSent={onChanged} />
     );
 
   return (

@@ -466,6 +466,34 @@ function createAccounts(ctx) {
     },
 
     /**
+     * Name, provider and public sender of accounts for lists (no secrets).
+     *
+     * @param {Array<number|null>} ids - Internal account ids.
+     * @returns {Promise<Map<number, {id: string, name: string, provider: string, channel: string, sender: string|null}>>}
+     */
+    async briefByIds(ids) {
+      const unique = [...new Set(ids.filter((v) => v != null))];
+      if (!unique.length) return new Map();
+      const rows = await ctx.knex(T.accounts).whereIn('id', unique);
+      return new Map(
+        rows.map((row) => {
+          const config = decrypt(row);
+          const bot = config.botUsername ? `@${config.botUsername}` : null;
+          return [
+            row.id,
+            {
+              id: row.document_id,
+              name: row.name,
+              provider: row.provider,
+              channel: row.channel,
+              sender: config.from || config.senderId || bot,
+            },
+          ];
+        })
+      );
+    },
+
+    /**
      * @param {number} id
      * @returns {Promise<object|null>}
      */

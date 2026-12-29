@@ -561,10 +561,10 @@ export const SettingsPage = () => {
               <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
                 <NumberField
                   name="inbound.replyWindowHours"
-                  label={t('settings.inbox.replyWindow', 'Reply window for SMS')}
+                  label={t('settings.inbox.replyWindow', 'Match replies without a quote')}
                   hint={t(
                     'settings.inbox.replyWindow.hint',
-                    'SMS has no reply reference, so an answer within this time belongs to the last message sent.'
+                    'SMS never names the message it answers, WhatsApp and Telegram only when the contact quotes it. A reply within this time belongs to the last message sent to the number.'
                   )}
                   unit={t('settings.unit.hours', 'hours')}
                   error={errors['inbound.replyWindowHours']}
@@ -636,7 +636,7 @@ export const SettingsPage = () => {
                 <NumberField
                   name="retention.messageDays"
                   label={t('settings.retention.messages', 'Keep messages')}
-                  hint={t('settings.retention.messages.hint', 'Message contents and history. Statistics stay.')}
+                  hint={t('settings.retention.messages.hint', 'Sent texts, recipients and history.')}
                   unit={t('settings.unit.days', 'days')}
                   error={errors['retention.messageDays']}
                   value={draft.retention.messageDays}
@@ -660,6 +660,17 @@ export const SettingsPage = () => {
                 />
               </Grid.Item>
             </Grid.Root>
+            <BooleanField
+              name="retention.storeText"
+              label={t('settings.retention.storeText', 'Keep sent texts')}
+              hint={t(
+                'settings.retention.storeText.hint',
+                'Shows in the log what a contact received. Stored encrypted and deleted with the message. One-time codes are never kept. Switching it off applies to new messages.'
+              )}
+              checked={draft.retention.storeText}
+              disabled={readOnly}
+              onCheckedChange={(value) => set('retention.storeText', value)}
+            />
           </SectionCard>
 
           <SectionCard

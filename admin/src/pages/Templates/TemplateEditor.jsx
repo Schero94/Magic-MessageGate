@@ -1,8 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
-  Checkbox,
   Field,
   Flex,
   Grid,
@@ -12,11 +11,11 @@ import {
   TextInput,
   Typography,
 } from '@strapi/design-system';
-import { Check, Cloud, PaperPlane, Plus } from '@strapi/icons';
+import { Check, Cloud, Message, PaperPlane } from '@strapi/icons';
 import { BackButton, Layouts, Page, useNotification } from '@strapi/strapi/admin';
+import { useIntl } from 'react-intl';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
-import { BooleanField } from '../../components/ui/BooleanField';
 import { CopyField } from '../../components/ui/CopyField';
 import { Notice } from '../../components/ui/Notice';
 import { SectionCard } from '../../components/ui/SectionCard';
@@ -27,19 +26,23 @@ import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
 import { useLoad } from '../../hooks/useLoad';
 import { useMgRBAC } from '../../hooks/useMgRBAC';
+import { useReturnFocus } from '../../hooks/useReturnFocus';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { apiError } from '../../utils/apiError';
 import { CHANNELS, channelLabels } from '../../utils/channels';
-import { keyFromName } from '../../utils/templatePreview.mjs';
+import { languageLabel } from '../../utils/languages.mjs';
+import { STARTER_KEYS, STARTER_LANGUAGES, starterDraft, starterLanguage } from '../../utils/starters.mjs';
 import {
-  CATEGORIES,
   HEADER_FORMATS,
   LIMITS,
   MEDIA_HEADER_FORMATS,
   approvalHelp,
+  copyTemplate,
   emptyTemplate,
+  nextVariable,
   rcsNeedsContent,
+  renameVariable,
   sameRcsCard,
   switchChannel,
   syncVariables,
@@ -48,10 +51,17 @@ import {
   textLimitOf,
   validateTemplate,
 } from '../../utils/templates.mjs';
+import { SendMessageModal } from '../Messages/SendMessageModal';
+import { BasicsCard } from './BasicsCard';
 import { RcsButtons, TelegramButtons, WhatsAppButtons } from './ButtonFields';
+import { CodeCard } from './CodeCard';
 import { HeaderSampleField } from './HeaderSampleField';
+import { InsertVariable } from './InsertVariable';
+import { StarterPicker, starterNames } from './StarterPicker';
 import { SubmitAction } from './SubmitAction';
 import { TemplatePreview } from './TemplatePreview';
+import { VariablesCard } from './VariablesCard';
+import { VersionsCard } from './VersionsCard';
 
 const BASE = `/plugins/${PLUGIN_ID}/templates`;
 
@@ -76,7 +86,11 @@ const byDefault = (a, b) => Number(b.isDefault) - Number(a.isDefault) || String(
 /**
  * Template editor: content per channel with live preview, variables with
  * examples, save with inline validation, submission to Meta (WhatsApp) and
- * creation of the Twilio Content template (RCS rich cards).
+ * creation of the Twilio Content template (RCS rich cards), a test send, the
+ * other versions of the key and a code sample.
+ *
+ * A new template starts from the picker (`?starter=…`), from a copy
+ * (`?from=<id>`) or as another version of a template (`&as=variant`).
  *
  * @returns {JSX.Element} Editor page.
  */
@@ -90,31 +104,76 @@ export const TemplateEditorPage = () => {
   const { id } = useParams();
   const [params] = useSearchParams();
   const isNew = id === 'new';
+  const { locale } = useIntl();
   const channels = channelLabels(t);
   const bodyRef = useRef(null);
+  const cursorSeen = useRef(false);
+  const focus = useReturnFocus();
+  const [testOpen, setTestOpen] = useState(false);
 
-  const loader = useCallback(() => (isNew ? Promise.resolve(null) : api.get(`/templates/${id}`)), [api, id, isNew]);
+  const from = isNew ? params.get('from') : null;
+  const variant = Boolean(from) && params.get('as') === 'variant';
+  const starter = params.get('starter');
+  const channelParam = CHANNELS.includes(params.get('channel')) ? params.get('channel') : 'whatsapp';
+  const languageParam = STARTER_LANGUAGES.includes(params.get('language'))
+    ? params.get('language')
+    : starterLanguage(locale);
+  const picking = isNew && !from && starter !== 'blank' && !STARTER_KEYS.includes(starter);
+
+  // The template to edit, or the one a copy or a new version starts from.
+  const sourceId = isNew ? from : id;
+  const loader = useCallback(
+    () => (sourceId ? api.get(`/templates/${encodeURIComponent(sourceId)}`) : Promise.resolve(null)),
+    [api, sourceId]
+  );
   const { data: loaded, error, reload } = useLoad(loader);
   const accountsLoader = useCallback(() => api.get('/accounts'), [api]);
-  const { data: accounts } = useLoad(accountsLoader, { enabled: rbac.accounts.read });
+  const { data: accounts } = useLoad(accountsLoader, { enabled: rbac.accounts.read && !picking });
+  const sourceKey = loaded?.key;
+  // `id` reloads the list after a new version was created.
+  const versionsLoader = useCallback(
+    () => (id ? api.get('/templates', { search: sourceKey }) : Promise.resolve([])),
+    [api, sourceKey, id]
+  );
+  const { data: sameKey } = useLoad(versionsLoader, { enabled: Boolean(sourceKey) });
+  // The search also matches names and parts of keys.
+  const versions = (sameKey || []).filter((tpl) => tpl.key === sourceKey);
 
   const [saved, setSaved] = useState(null);
   const [draft, setDraft] = useState(null);
   const [errors, setErrors] = useState({});
-  const [keyTouched, setKeyTouched] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [createdId, setCreatedId] = useState(null);
 
-  // Reset the form when another template (or "new") is loaded; done during
-  // render as React recommends for state derived from changing input.
-  const source = isNew ? 'new' : loaded;
-  const [seen, setSeen] = useState(undefined);
-  if (source && source !== seen) {
-    setSeen(source);
-    const channel = CHANNELS.includes(params.get('channel')) ? params.get('channel') : 'whatsapp';
-    const next = isNew ? emptyTemplate(channel, 'en') : loaded;
+  // Reset the form when another template or starting point is chosen; done
+  // during render as React recommends for state derived from changing input.
+  // The mode is part of it: "Add version" starts from the template that is already open.
+  const source = sourceId
+    ? loaded?.id === sourceId && loaded
+    : !picking && `${starter}:${channelParam}:${languageParam}`;
+  const mode = !isNew ? 'edit' : variant ? 'variant' : 'new';
+  const [seen, setSeen] = useState({});
+  if (source && (source !== seen.source || mode !== seen.mode)) {
+    setSeen({ source, mode });
+    setCreatedId(null);
+    let next = loaded;
+    if (from)
+      next = copyTemplate(loaded, { variant, name: t('editor.copyName', 'Copy of {name}', { name: loaded.name }) });
+    else if (isNew)
+      next =
+        starter === 'blank'
+          ? emptyTemplate(channelParam, languageParam)
+          : starterDraft(starter, { name: starterNames(t)[starter], language: languageParam, channel: channelParam });
     setSaved(next);
     setDraft(next);
+    setErrors({});
   }
+
+  // The redirect to a created template runs in an effect, after React removed
+  // the UnsavedBlocker below, so the user is not asked to leave the page.
+  useEffect(() => {
+    if (createdId) navigate(`${BASE}/${createdId}`, { replace: true });
+  }, [createdId, navigate]);
 
   const variables = useMemo(() => (draft ? syncVariables(draft) : []), [draft]);
   const metaAccounts = (accounts || []).filter((a) => a.provider === 'meta' && a.isActive).sort(byDefault);
@@ -140,6 +199,7 @@ export const TemplateEditorPage = () => {
     payload: t('editor.error.payload', 'Use 1 to 64 letters, digits or the characters _ . : -'),
     sampleFile: t('editor.error.sampleFile', 'Meta needs a sample file for media headers.'),
     fileType: t('editor.error.fileType', 'This file does not match the header type.'),
+    exists: t('editor.error.exists', 'This key already has a version for this channel and language.'),
   };
 
   const update = (patch) => {
@@ -158,11 +218,22 @@ export const TemplateEditorPage = () => {
       return next;
     });
   };
-  const updateVariable = (name, patch) =>
+  const updateVariable = (name, patch) => {
     setDraft((prev) => {
       const list = syncVariables(prev).map((v) => (v.name === name ? { ...v, ...patch } : v));
       return { ...prev, variables: list };
     });
+    setErrors((prev) => {
+      const next = { ...prev };
+      for (const key of Object.keys(patch)) delete next[`variables.${name}.${key}`];
+      return next;
+    });
+  };
+  const rename = (name, to) => {
+    const { draft: next, error: code } = renameVariable(draft, name, to);
+    if (!code) setDraft(next);
+    return code;
+  };
   const updateButton = (index, patch) =>
     updateContent(
       { buttons: draft.content.buttons.map((b, i) => (i === index ? { ...b, ...patch } : b)) },
@@ -185,8 +256,15 @@ export const TemplateEditorPage = () => {
     });
   };
 
+  const versionExists =
+    variant && versions.some((tpl) => tpl.channel === draft?.channel && tpl.language === draft?.language);
+  // Shown while choosing, but not before the first choice: a version starts with the values of its source.
+  const chosen = draft && (draft.channel !== saved.channel || draft.language !== saved.language);
+  const basicsErrors = versionExists && chosen && !createdId ? { language: messages.exists, ...errors } : errors;
+
   const save = async () => {
     const found = validateTemplate(draft);
+    if (versionExists && !found.language) found.language = 'exists';
     if (Object.keys(found).length) return showErrors(found);
     setBusy(true);
     try {
@@ -197,11 +275,13 @@ export const TemplateEditorPage = () => {
       );
       setSaved(result);
       setDraft(result);
-      // After the Blocker has seen the saved state, so the redirect is not blocked.
-      if (isNew) setTimeout(() => navigate(`${BASE}/${result.id}`, { replace: true }), 0);
+      if (isNew) setCreatedId(result.id);
     } catch (err) {
       const { code, details } = apiError(err);
-      if (code === 'CONFIG_INVALID' && details.field) setErrors({ [details.field]: messages.invalid });
+      // `key` is refused when a version for this channel and language exists; its format was checked before.
+      if (code === 'CONFIG_INVALID' && details.field === 'key')
+        setErrors({ [variant ? 'language' : 'key']: messages.exists });
+      else if (code === 'CONFIG_INVALID' && details.field) setErrors({ [details.field]: messages.invalid });
     } finally {
       setBusy(false);
     }
@@ -230,28 +310,27 @@ export const TemplateEditorPage = () => {
     }
   };
 
-  const insertVariable = () => {
-    const names = variables.map((v) => v.name);
-    let name;
-    if (draft.parameterFormat === 'positional') name = String(names.length + 1);
-    else {
-      let n = names.length + 1;
-      while (names.includes(`variable_${n}`)) n += 1;
-      name = `variable_${n}`;
-    }
+  const insertVariable = (chosen, example) => {
+    const name = chosen || nextVariable(draft);
     const token = `{{${name}}}`;
     const el = bodyRef.current;
     const field = textFieldOf(draft.channel);
     const text = draft.content[field] || '';
-    const at = el && typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
-    updateContent({ [field]: `${text.slice(0, at)}${token}${text.slice(at)}` }, [`content.${field}`]);
-    requestAnimationFrame(() => {
-      if (!el) return;
+    // Browsers report position 0 for a field that never had the cursor: append there instead.
+    const at = cursorSeen.current && el ? el.selectionStart : text.length;
+    const gap = !cursorSeen.current && /\S$/.test(text) ? ' ' : '';
+    updateContent({ [field]: `${text.slice(0, at)}${gap}${token}${text.slice(at)}` }, [`content.${field}`]);
+    if (example) updateVariable(name, { example });
+    // After the menu has returned focus to its trigger.
+    setTimeout(() => {
+      if (!el?.isConnected) return;
       el.focus();
-      el.setSelectionRange(at + token.length, at + token.length);
-    });
+      const end = at + gap.length + token.length;
+      el.setSelectionRange(end, end);
+    }, 50);
   };
 
+  if (picking) return <StarterPicker channel={channelParam} language={languageParam} />;
   if (error && !loaded) {
     return (
       <Layouts.Content>
@@ -270,8 +349,13 @@ export const TemplateEditorPage = () => {
   const header = c.header?.format || 'NONE';
   const textField = textFieldOf(draft.channel);
   const textMax = textLimitOf(draft.channel);
-  const title = isNew ? t('editor.newTitle', 'New template') : saved?.name || draft.name;
+  const title = variant
+    ? t('editor.variantTitle', 'New version of {name}', { name: draft.name })
+    : isNew
+      ? t('editor.newTitle', 'New template')
+      : saved?.name || draft.name;
   const approved = !isNew && saved?.approvalStatus;
+  const canTest = rbac.messages.send && saved?.approvalStatus === 'APPROVED' && saved.isActive && !isNew;
   const rcsDraft = !isNew && isRcs && saved?.approvalStatus === 'DRAFT' && rcsNeedsContent(saved);
   const rcsCardChanged = isRcs && !isNew && !sameRcsCard(draft.content, saved?.content);
   const buttonProps = {
@@ -322,6 +406,20 @@ export const TemplateEditorPage = () => {
       />
     );
 
+  const testAction = canTest ? (
+    <Button
+      variant="secondary"
+      startIcon={<Message />}
+      disabled={Boolean(dirty)}
+      onClick={() => {
+        focus.remember();
+        setTestOpen(true);
+      }}
+    >
+      {t('editor.test', 'Send a test')}
+    </Button>
+  ) : null;
+
   return (
     <>
       <Page.Title>{`${title} | MessageGate`}</Page.Title>
@@ -329,9 +427,14 @@ export const TemplateEditorPage = () => {
         navigationAction={<BackButton fallback={BASE} />}
         title={title}
         subtitle={
-          isNew
-            ? t('editor.newSubtitle', 'Write the message once, then send it from code with its key and variables.')
-            : `${channels[draft.channel]} · ${draft.language} · ${draft.key}`
+          variant
+            ? t(
+                'editor.variantSubtitle',
+                'Choose the language or channel and translate the text. Key and variables stay the same.'
+              )
+            : isNew
+              ? t('editor.newSubtitle', 'Write the message once, then send it from code with its key and variables.')
+              : `${channels[draft.channel]} · ${languageLabel(draft.language, locale)} · ${draft.key}`
         }
         primaryAction={
           readOnly ? null : (
@@ -340,7 +443,14 @@ export const TemplateEditorPage = () => {
             </Button>
           )
         }
-        secondaryAction={secondaryAction}
+        secondaryAction={
+          testAction || secondaryAction ? (
+            <Flex gap={2} wrap="wrap">
+              {testAction}
+              {secondaryAction}
+            </Flex>
+          ) : null
+        }
       />
       <Layouts.Content>
         <Flex direction="column" alignItems="stretch" gap={6}>
@@ -396,6 +506,11 @@ export const TemplateEditorPage = () => {
               ) : null}
             </Flex>
           ) : null}
+          {canTest && dirty ? (
+            <Typography variant="pi" textColor="neutral600">
+              {t('editor.test.saveFirst', 'Save first, then send a test.')}
+            </Typography>
+          ) : null}
           {saved?.rejectionReason ? (
             <Notice variant="danger" title={t('editor.rejected', 'Meta rejected this template')}>
               {saved.rejectionReason}
@@ -405,153 +520,19 @@ export const TemplateEditorPage = () => {
           <Grid.Root gap={6}>
             <Grid.Item col={7} xs={12} s={12} direction="column" alignItems="stretch">
               <Flex direction="column" alignItems="stretch" gap={6}>
-                <SectionCard title={t('editor.basics', 'Basics')}>
-                  <Grid.Root gap={4}>
-                    <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
-                      <Field.Root name="name" required error={errors.name}>
-                        <Field.Label>{t('editor.name', 'Name')}</Field.Label>
-                        <TextInput
-                          name="name"
-                          value={draft.name}
-                          maxLength={160}
-                          disabled={readOnly}
-                          onChange={(e) => {
-                            const name = e.target.value;
-                            update(isNew && !keyTouched ? { name, key: keyFromName(name) } : { name });
-                          }}
-                        />
-                        <Field.Error />
-                      </Field.Root>
-                    </Grid.Item>
-                    <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
-                      <Field.Root
-                        name="key"
-                        required
-                        error={errors.key}
-                        hint={
-                          isNew
-                            ? t(
-                                'editor.key.hint',
-                                'Used in code. Lowercase letters, numbers and "_". Cannot change later.'
-                              )
-                            : t('editor.key.fixed', 'Fixed after creation.')
-                        }
-                      >
-                        <Field.Label>{t('editor.key', 'Key')}</Field.Label>
-                        <TextInput
-                          name="key"
-                          value={draft.key}
-                          maxLength={120}
-                          disabled={!isNew || readOnly}
-                          onChange={(e) => {
-                            setKeyTouched(true);
-                            update({ key: e.target.value });
-                          }}
-                        />
-                        <Field.Hint />
-                        <Field.Error />
-                      </Field.Root>
-                    </Grid.Item>
-                    <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
-                      <Field.Root name="channel">
-                        <Field.Label>{t('editor.channel', 'Channel')}</Field.Label>
-                        <SingleSelect
-                          value={draft.channel}
-                          disabled={!isNew || readOnly}
-                          onChange={(value) => setDraft((prev) => switchChannel(prev, value))}
-                        >
-                          {CHANNELS.map((ch) => (
-                            <SingleSelectOption key={ch} value={ch}>
-                              {channels[ch]}
-                            </SingleSelectOption>
-                          ))}
-                        </SingleSelect>
-                      </Field.Root>
-                    </Grid.Item>
-                    <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
-                      <Field.Root
-                        name="language"
-                        required
-                        error={errors.language}
-                        hint={t('editor.language.hint', 'Like de, en or pt_BR. One template per key and language.')}
-                      >
-                        <Field.Label>{t('editor.language', 'Language')}</Field.Label>
-                        <TextInput
-                          name="language"
-                          value={draft.language}
-                          maxLength={6}
-                          disabled={!isNew || readOnly}
-                          onChange={(e) => update({ language: e.target.value })}
-                        />
-                        <Field.Hint />
-                        <Field.Error />
-                      </Field.Root>
-                    </Grid.Item>
-                    {isWa ? (
-                      <>
-                        <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
-                          <Field.Root
-                            name="category"
-                            hint={t(
-                              'editor.category.hint',
-                              'Utility: updates the contact expects. Marketing: offers. Authentication templates come from WhatsApp Manager through "Sync templates".'
-                            )}
-                          >
-                            <Field.Label>{t('editor.category', 'Category')}</Field.Label>
-                            <SingleSelect
-                              value={draft.category}
-                              disabled={readOnly}
-                              onChange={(value) => update({ category: value })}
-                            >
-                              {CATEGORIES.filter((cat) => cat !== 'AUTHENTICATION' || authFromMeta).map((cat) => (
-                                <SingleSelectOption key={cat} value={cat}>
-                                  {
-                                    {
-                                      UTILITY: t('editor.category.UTILITY', 'Utility'),
-                                      MARKETING: t('editor.category.MARKETING', 'Marketing'),
-                                      AUTHENTICATION: t('editor.category.AUTHENTICATION', 'Authentication'),
-                                    }[cat]
-                                  }
-                                </SingleSelectOption>
-                              ))}
-                            </SingleSelect>
-                            <Field.Hint />
-                          </Field.Root>
-                        </Grid.Item>
-                        <Grid.Item col={6} xs={12} direction="column" alignItems="stretch">
-                          <Field.Root
-                            name="parameterFormat"
-                            hint={t('editor.format.hint', 'Named: {named}. Numbered: {numbered}.', {
-                              named: '{{first_name}}',
-                              numbered: '{{1}}',
-                            })}
-                          >
-                            <Field.Label>{t('editor.format', 'Variable style')}</Field.Label>
-                            <SingleSelect
-                              value={draft.parameterFormat}
-                              disabled={readOnly}
-                              onChange={(value) => update({ parameterFormat: value })}
-                            >
-                              <SingleSelectOption value="named">{t('editor.format.named', 'Named')}</SingleSelectOption>
-                              <SingleSelectOption value="positional">
-                                {t('editor.format.positional', 'Numbered')}
-                              </SingleSelectOption>
-                            </SingleSelect>
-                            <Field.Hint />
-                          </Field.Root>
-                        </Grid.Item>
-                      </>
-                    ) : null}
-                  </Grid.Root>
-                  <BooleanField
-                    name="isActive"
-                    label={t('editor.active', 'Active')}
-                    hint={t('editor.active.hint', 'Inactive templates cannot be sent.')}
-                    checked={draft.isActive}
-                    disabled={readOnly}
-                    onCheckedChange={(value) => update({ isActive: value })}
-                  />
-                </SectionCard>
+                <BasicsCard
+                  draft={draft}
+                  errors={basicsErrors}
+                  isNew={isNew}
+                  variant={variant}
+                  readOnly={readOnly}
+                  authFromMeta={authFromMeta}
+                  onUpdate={update}
+                  onChannel={(value) => {
+                    setDraft((prev) => switchChannel(prev, value));
+                    setErrors({});
+                  }}
+                />
 
                 <SectionCard
                   title={t('editor.content', 'Content')}
@@ -701,9 +682,11 @@ export const TemplateEditorPage = () => {
                     <Flex justifyContent="space-between" alignItems="flex-end" gap={2}>
                       <Field.Label>{isWa ? t('editor.body', 'Body') : t('editor.text', 'Text')}</Field.Label>
                       {!readOnly ? (
-                        <Button variant="tertiary" size="S" startIcon={<Plus />} onClick={insertVariable}>
-                          {t('editor.insertVariable', 'Insert variable')}
-                        </Button>
+                        <InsertVariable
+                          used={variables.map((v) => v.name)}
+                          positional={draft.parameterFormat === 'positional'}
+                          onInsert={insertVariable}
+                        />
                       ) : null}
                     </Flex>
                     <Textarea
@@ -712,6 +695,9 @@ export const TemplateEditorPage = () => {
                       value={c[textField] || ''}
                       maxLength={textMax}
                       disabled={readOnly}
+                      onFocus={() => {
+                        cursorSeen.current = true;
+                      }}
                       onChange={(e) => updateContent({ [textField]: e.target.value }, [`content.${textField}`])}
                     />
                     <Field.Hint />
@@ -751,78 +737,19 @@ export const TemplateEditorPage = () => {
                   ) : null}
                 </SectionCard>
 
-                <SectionCard
-                  title={t('editor.variables', 'Variables')}
-                  subtitle={t(
-                    'editor.variables.subtitle',
-                    'Found in the content automatically. Examples fill the preview and are required by Meta for review.'
-                  )}
-                >
-                  {variables.length === 0 ? (
-                    <Typography textColor="neutral600">
-                      {t('editor.variables.none', 'No variables yet. Use "Insert variable" or type {example}.', {
-                        example: '{{first_name}}',
-                      })}
-                    </Typography>
-                  ) : (
-                    <Flex direction="column" alignItems="stretch" gap={4}>
-                      {variables.map((v) => (
-                        <Grid.Root key={v.name} gap={3}>
-                          <Grid.Item col={12}>
-                            <Typography fontWeight="bold" textColor="neutral800">{`{{${v.name}}}`}</Typography>
-                          </Grid.Item>
-                          <Grid.Item col={5} xs={12} direction="column" alignItems="stretch">
-                            <Field.Root name={`variables.${v.name}.label`}>
-                              <Field.Label>{t('editor.variable.label', 'Label')}</Field.Label>
-                              <TextInput
-                                value={v.label || ''}
-                                maxLength={80}
-                                disabled={readOnly}
-                                onChange={(e) => updateVariable(v.name, { label: e.target.value })}
-                              />
-                            </Field.Root>
-                          </Grid.Item>
-                          <Grid.Item col={5} xs={12} direction="column" alignItems="stretch">
-                            <Field.Root
-                              name={`variables.${v.name}.example`}
-                              error={errors[`variables.${v.name}.example`]}
-                            >
-                              <Field.Label>{t('editor.variable.example', 'Example')}</Field.Label>
-                              <TextInput
-                                name={`variables.${v.name}.example`}
-                                value={v.example || ''}
-                                maxLength={200}
-                                disabled={readOnly}
-                                onChange={(e) => {
-                                  updateVariable(v.name, { example: e.target.value });
-                                  setErrors((prev) => ({ ...prev, [`variables.${v.name}.example`]: undefined }));
-                                }}
-                              />
-                              <Field.Error />
-                            </Field.Root>
-                          </Grid.Item>
-                          <Grid.Item
-                            col={2}
-                            xs={12}
-                            direction="column"
-                            alignItems="flex-start"
-                            justifyContent="flex-end"
-                          >
-                            <Box paddingTop={{ initial: 0, medium: 6 }}>
-                              <Checkbox
-                                checked={v.required !== false}
-                                disabled={readOnly}
-                                onCheckedChange={(value) => updateVariable(v.name, { required: value === true })}
-                              >
-                                {t('editor.variable.required', 'Required')}
-                              </Checkbox>
-                            </Box>
-                          </Grid.Item>
-                        </Grid.Root>
-                      ))}
-                    </Flex>
-                  )}
-                </SectionCard>
+                <VariablesCard
+                  variables={variables}
+                  errors={errors}
+                  readOnly={readOnly}
+                  canRename={draft.parameterFormat !== 'positional'}
+                  onChange={updateVariable}
+                  onRename={rename}
+                />
+
+                {!isNew ? (
+                  <VersionsCard template={saved} versions={versions} canAdd={rbac.templates.manage && !authFromMeta} />
+                ) : null}
+                {!isNew ? <CodeCard template={saved} sendUrl={loaded?.sendUrl} /> : null}
               </Flex>
             </Grid.Item>
             <Grid.Item col={5} xs={12} s={12} direction="column" alignItems="stretch">
@@ -835,7 +762,22 @@ export const TemplateEditorPage = () => {
           </Grid.Root>
         </Flex>
       </Layouts.Content>
-      {!readOnly ? <UnsavedBlocker saved={saved} draft={draft} /> : null}
+      {!readOnly && !createdId ? <UnsavedBlocker saved={saved} draft={draft} /> : null}
+      {testOpen ? (
+        <SendMessageModal
+          initial={{
+            template: saved.key,
+            channel: saved.channel,
+            language: saved.language,
+            variables: Object.fromEntries(variables.map((v) => [v.name, v.example || ''])),
+          }}
+          onClose={() => {
+            setTestOpen(false);
+            focus.restore();
+          }}
+          onSent={() => {}}
+        />
+      ) : null}
     </>
   );
 };

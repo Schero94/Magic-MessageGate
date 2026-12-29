@@ -1,5 +1,47 @@
 # Changelog
 
+## [Unreleased]
+
+### Summary
+
+You can now see who got which message, what it said and what they answered, in the admin panel and through the API. Replies show the number they came from and the message they belong to. Templates start from ready texts, show a live preview while you write, and can be copied to another language or channel.
+
+### Action
+
+Nothing is required, and the database updates itself on the first start. With several Strapi instances, start one first and the others after it.
+
+Two defaults are worth a look:
+
+* **The text of sent messages is now kept.** It is stored encrypted and deleted with the message (90 days by default). To keep no texts, switch off **Settings → Data retention → Keep sent texts**, or send single messages with `logText: false`. One-time codes from templates are never kept. MessageGate cannot recognise a code in free text, so send those with `logText: false`.
+* **`replyTo` can now be a match by time.** Few people quote the message they answer. On WhatsApp and Telegram, such a reply is now linked to the last message sent to that contact, as was already the case for SMS and RCS. The new field `replyMatch` says how sure the link is: `quoted` is certain, `recent` is a match by time.
+
+### Added
+
+* **Message log.** The Messages page shows the recipient, the text, the delivery status and the replies of every message. Filter by reply, status, template, channel, date or phone number. The details list every reply with its number, the account that received it, and a link to the conversation. Messages sent before this version show no text, because it was not kept.
+* **CSV export** of the filtered message list, for admins with the permissions to read messages and export contacts.
+* **Content API for the log.** `GET /api/magic-messagegate/messages` lists messages with number, text, status and reply count; `GET /api/magic-messagegate/messages/:id/replies` returns the replies to one message. Custom API tokens need the new permissions `log-api.list` and `log-api.replies` for them; full-access tokens can use them right away.
+* **Template builder.** New templates start from a ready text (order shipped, appointment reminder, payment reminder, ready for pickup, feedback request) or empty. Variables are inserted with a button and get their own list, the preview updates while you type, and the editor lists every language and channel version of a template and adds new ones from the current text.
+* The template list shows how often each template was sent and answered in the last 30 days, and Analytics shows the reply rate in total, per channel and per template.
+* The inbox shows which message each reply answers, and finds messages by phone number.
+* `logText` in the send input, `replyMatch`, `repliedMessage` and `account` in inbound messages and in the reply event, and `replyTo` as a filter for inbound messages.
+
+### Changed
+
+* Admins who may read contacts see full phone numbers in Messages and Inbox. Everyone else still sees masked numbers, now also in the conversation view.
+* On small screens, Contacts and Analytics show cards instead of a table that is cut off, and the list filters fold behind **More filters**.
+* Sending to a contact without consent now says so in the send dialog and links to the contact.
+* The template search finds names as well as keys.
+
+### Fixed
+
+* Saving a new template no longer asks whether to leave the page.
+* A phone number in a filter keeps its `+` when the page is reloaded or opened from a link.
+
+### Security
+
+* Sent texts are stored with the same encryption as credentials and phone numbers, and are deleted when a contact is erased.
+* Reply texts are returned only to admins who may read the inbox. Without that permission, only the number of replies is shown.
+
 ## [1.4.6](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.4.5...messagegate-v1.4.6) (2026-12-28)
 
 ### What's in this release

@@ -1,31 +1,11 @@
 import { useCallback, useState } from 'react';
-import {
-  Box,
-  Button,
-  Field,
-  Flex,
-  Grid,
-  IconButton,
-  SingleSelect,
-  SingleSelectOption,
-  Table,
-  Tbody,
-  Td,
-  TextInput,
-  Th,
-  Thead,
-  Tr,
-  Typography,
-  VisuallyHidden,
-} from '@strapi/design-system';
-import { Eye, Feather, Pencil, Plus, Search, Trash } from '@strapi/icons';
+import { Box, Button, Field, Grid, SingleSelect, SingleSelectOption, TextInput } from '@strapi/design-system';
+import { Feather, Plus, Search } from '@strapi/icons';
 import { useQueryParams } from '@strapi/strapi/admin';
 import { useNavigate } from 'react-router-dom';
 
-import { ConfirmAction } from '../../components/ui/ConfirmAction';
 import { SectionFrame } from '../../components/ui/SectionFrame';
 import { EmptyState, ErrorState, LoadingState } from '../../components/ui/States';
-import { ApprovalBadge } from '../../components/ui/StatusBadge';
 import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
 import { useLoad } from '../../hooks/useLoad';
@@ -33,9 +13,11 @@ import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { CHANNELS, channelLabels } from '../../utils/channels';
+import { TemplateList } from './TemplateList';
 
 /**
- * Template list per channel with approval status. Opening a row edits it.
+ * Template list per channel with approval status and usage. Opening a row
+ * edits it.
  *
  * @returns {JSX.Element} Templates section.
  */
@@ -58,6 +40,8 @@ export const TemplatesPage = () => {
   const { data, error, isLoading, reload } = useLoad(loader);
   const channels = channelLabels(t);
   const open = (id) => navigate(`/plugins/${PLUGIN_ID}/templates/${id}`);
+  const remove = (tpl) =>
+    act(() => api.del(`/templates/${tpl.id}`), t('templates.delete.done', 'The template was deleted.')).then(reload);
   const filtered = channel !== 'all' || Boolean(query.search);
 
   const create = rbac.templates.manage ? (
@@ -153,115 +137,7 @@ export const TemplatesPage = () => {
           }
         />
       ) : (
-        <Table colCount={6} rowCount={data.length + 1}>
-          <Thead>
-            <Tr>
-              <Th>
-                <Typography variant="sigma">{t('templates.col.name', 'Name')}</Typography>
-              </Th>
-              <Th>
-                <Typography variant="sigma">{t('templates.col.channel', 'Channel')}</Typography>
-              </Th>
-              <Th>
-                <Typography variant="sigma">{t('templates.col.language', 'Language')}</Typography>
-              </Th>
-              <Th>
-                <Typography variant="sigma">{t('templates.col.status', 'Status')}</Typography>
-              </Th>
-              <Th>
-                <Typography variant="sigma">{t('templates.col.version', 'Version')}</Typography>
-              </Th>
-              <Th>
-                <VisuallyHidden>{t('common.actions', 'Actions')}</VisuallyHidden>
-              </Th>
-            </Tr>
-          </Thead>
-          <Tbody>
-            {data.map((tpl) => (
-              <Tr key={tpl.id} onClick={() => open(tpl.id)} style={{ cursor: 'pointer' }}>
-                <Td>
-                  <Flex direction="column" alignItems="flex-start">
-                    <Typography fontWeight="semiBold" textColor="neutral800">
-                      {tpl.name}
-                    </Typography>
-                    <Typography variant="pi" textColor="neutral600">
-                      {tpl.key}
-                    </Typography>
-                  </Flex>
-                </Td>
-                <Td>
-                  <Typography textColor="neutral800">{channels[tpl.channel]}</Typography>
-                </Td>
-                <Td>
-                  <Typography textColor="neutral800">{tpl.language}</Typography>
-                </Td>
-                <Td>
-                  <Flex gap={2} wrap="wrap">
-                    <ApprovalBadge status={tpl.approvalStatus} />
-                    {!tpl.isActive ? (
-                      <Typography variant="pi" textColor="neutral600">
-                        {t('templates.inactive', 'inactive')}
-                      </Typography>
-                    ) : null}
-                  </Flex>
-                </Td>
-                <Td>
-                  <Typography textColor="neutral800">{tpl.version}</Typography>
-                </Td>
-                <Td onClick={(event) => event.stopPropagation()}>
-                  {/* A DS grid cell with two buttons swallows Enter and Space (preventDefault in the
-                      cell's key handler); stop them here so both row actions work by keyboard. */}
-                  <Flex
-                    justifyContent="flex-end"
-                    gap={1}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
-                    }}
-                  >
-                    {/* Read-only roles and WhatsApp authentication templates (managed in WhatsApp Manager)
-                        open the editor read-only, so the action says "View". */}
-                    {rbac.templates.manage && !(tpl.channel === 'whatsapp' && tpl.category === 'AUTHENTICATION') ? (
-                      <IconButton
-                        variant="ghost"
-                        label={t('templates.edit', 'Edit {name}', { name: tpl.name })}
-                        onClick={() => open(tpl.id)}
-                      >
-                        <Pencil />
-                      </IconButton>
-                    ) : (
-                      <IconButton
-                        variant="ghost"
-                        label={t('templates.view', 'View {name}', { name: tpl.name })}
-                        onClick={() => open(tpl.id)}
-                      >
-                        <Eye />
-                      </IconButton>
-                    )}
-                    {rbac.templates.manage ? (
-                      <ConfirmAction
-                        iconOnly
-                        label={t('templates.deleteNamed', 'Delete {name}', { name: tpl.name })}
-                        startIcon={<Trash />}
-                        title={t('templates.delete.title', 'Delete "{name}"?', { name: tpl.name })}
-                        body={t(
-                          'templates.delete.body',
-                          'Code that sends this template key fails afterwards. The template stays at Meta. This cannot be undone.'
-                        )}
-                        confirmLabel={t('templates.delete.confirm', 'Delete template')}
-                        onConfirm={() =>
-                          act(
-                            () => api.del(`/templates/${tpl.id}`),
-                            t('templates.delete.done', 'The template was deleted.')
-                          ).then(reload)
-                        }
-                      />
-                    ) : null}
-                  </Flex>
-                </Td>
-              </Tr>
-            ))}
-          </Tbody>
-        </Table>
+        <TemplateList templates={data} onOpen={open} onDelete={remove} />
       )}
     </SectionFrame>
   );
