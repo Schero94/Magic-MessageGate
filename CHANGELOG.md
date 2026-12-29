@@ -1,8 +1,8 @@
 # Changelog
 
-## [Unreleased]
+# [1.7.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.6.0...messagegate-v1.7.0) (2026-12-29)
 
-### Summary
+### What's in this release
 
 Write a message once and send it on every channel. A template can now have answer buttons, a list, a question, links, a call button and a code to copy, and each channel shows it in its own form: a rich card on RCS, a template with buttons on WhatsApp, buttons or a real poll on Telegram, numbered answers by SMS. MessageGate tries RCS, WhatsApp, Telegram and SMS in this order until one reaches the contact, and every answer arrives in the same form.
 
@@ -10,7 +10,7 @@ WhatsApp now also works through Twilio, without a Meta app. Meta's Cloud API sta
 
 Accounts, settings and templates can now also come from your code instead of the admin.
 
-### Action
+### Do I need to do anything?
 
 The database updates itself on the first start. With several Strapi instances, start one first and the others after it.
 
@@ -18,6 +18,10 @@ The database updates itself on the first start. With several Strapi instances, s
 * **Telegram votes.** Run **Test connection** once on each connected bot. Until then, MessageGate sends questions with buttons, because Telegram would not report the votes.
 * **Load.** Each process now sends up to 10 messages at once instead of 2, and keeps going until none is left. If your server or database is small, set `worker.batchSize: 10` and `worker.concurrency: 2` in `config/plugins.js` for the old values.
 * **WhatsApp through Twilio.** If you ever go back to an older version, deactivate this account first. Older versions don't know it and would send its messages as SMS.
+
+### Features
+
+* messages for all channels, WhatsApp through Twilio, set up from code ([#60](https://github.com/Schero94/Magic-MessageGate/issues/60)) ([3d9e0cb](https://github.com/Schero94/Magic-MessageGate/commit/3d9e0cb64f822df61ae95ad29a0cf57c91605b28))
 
 ### Added
 
