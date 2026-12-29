@@ -472,8 +472,8 @@ function createSender(ctx, deps) {
     const given = seed.attachment ? await deps.attachments.resolve(seed.attachment) : null;
     const skipped = [];
     let unusedCode = null;
-    const skip = async (channel, code) => {
-      if (await inUse({ channel, code }, seed)) skipped.push({ channel, code });
+    const skip = async (channel, code, field) => {
+      if (await inUse({ channel, code }, seed)) skipped.push({ channel, code, ...(field ? { field } : {}) });
       else unusedCode = unusedCode || code;
     };
     for (let i = 0; i < chain.length; i += 1) {
@@ -493,11 +493,13 @@ function createSender(ctx, deps) {
       try {
         rendered = await renderFor(channel, check, seed, { settings, dryRun: false });
       } catch (error) {
-        if (error?.code === 'ATTACHMENT_UNSUPPORTED') {
-          await skip(channel, error.code);
-          continue;
-        }
-        throw error;
+        // The first send reports wrong input to the caller. Later nobody is
+        // there to correct it (or the template changed meanwhile), and the
+        // next channel may still reach the contact.
+        const later = Boolean(options.fallbackOf) && error instanceof MessageGateError;
+        if (error?.code !== 'ATTACHMENT_UNSUPPORTED' && !later) throw error;
+        await skip(channel, error.code, error.details?.variable || error.details?.field);
+        continue;
       }
       const answers = check.template?.content.answers;
       const rest = chain.slice(i + 1);
@@ -535,7 +537,8 @@ function createSender(ctx, deps) {
       });
       return { id: row.document_id, status: row.status, channel: row.channel, duplicate };
     }
-    throw new MessageGateError(skipped[0]?.code || unusedCode || 'NO_ROUTE');
+    // The reasons per channel are for the log, not part of the API error.
+    throw Object.assign(new MessageGateError(skipped[0]?.code || unusedCode || 'NO_ROUTE'), { skipped });
   }
 
   /**
@@ -736,7 +739,8 @@ function createSender(ctx, deps) {
      *
      * @param {object} row - message row
      * @param {string} code
-     * @returns {Promise<object|null>} What took over, or null when nothing could.
+     * @returns {Promise<object|null>} What took over; `{ code, skipped }` when no remaining channel
+     *   could; null when there was nothing to try.
      */
     async onFailure(row, code) {
       if (row.contact_id && row.channel === 'whatsapp' && code === 'META_131026') {
@@ -794,7 +798,7 @@ function createSender(ctx, deps) {
         // tries again, because the message keeps its due time.
         if (!(error instanceof MessageGateError)) throw error;
         ctx.log.info(`[magic-messagegate] no fallback for ${row.document_id}: ${error.code || 'NO_ROUTE'}`);
-        return null;
+        return { code: error.code || 'NO_ROUTE', skipped: error.skipped || [] };
       }
     },
   };

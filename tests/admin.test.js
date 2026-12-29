@@ -267,6 +267,9 @@ test('utils: provider credentials, send form, settings, messages, contacts, form
     discard: false,
     markSent: false,
   });
+  // Another channel took over: sending again needs a confirmation.
+  assert.equal(heldActions({ status: 'failed', hasPayload: true }).retryNeedsConfirm, false);
+  assert.equal(heldActions({ status: 'failed', hasPayload: true, takenOver: true }).retryNeedsConfirm, true);
   // channels.js is an ES module without imports in a CommonJS package.
   const ch = await import(
     `data:text/javascript,${encodeURIComponent(fs.readFileSync(path.join(ADMIN, 'utils/channels.js'), 'utf8'))}`

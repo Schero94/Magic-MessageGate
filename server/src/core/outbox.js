@@ -59,7 +59,11 @@ const TELEGRAM_PER_CHAT_PER_SECOND = 1;
  * @param {{accounts: object, contacts: object}} deps
  */
 function createOutbox(ctx, deps) {
-  /** Called with the row that needs its next channel; resolves to the result, or null when there is none. */
+  /**
+   * Called with the row that needs its next channel. Resolves to what took
+   * over, to `{ code, skipped }` without an id when no channel could, or to
+   * null when there was nothing to try.
+   */
   let onFailure = async () => null;
   let stopped = false;
 
@@ -240,7 +244,35 @@ function createOutbox(ctx, deps) {
   const hasNext = (row) => parseJson(row.chain, []).length > 0 && !row.advanced_at;
 
   /**
-   * Hands a message to the next channel and records that this happened.
+   * All messages that took over for a row, in order (RCS → WhatsApp → SMS).
+   *
+   * @param {object} row
+   * @returns {Promise<object[]>} At most one per channel.
+   */
+  async function successors(row) {
+    const list = [];
+    for (let next = row; next && list.length < 5;) {
+      next = await api.fallbackFor(next.id);
+      if (next) list.push(next);
+    }
+    return list;
+  }
+
+  /**
+   * Whether another channel carries the message now, so that sending this
+   * one again could reach the contact twice.
+   *
+   * @param {object} row
+   * @param {object[]} later - From `successors`.
+   * @returns {boolean} Also true when Magic Mail took over at the end, which leaves no message here.
+   */
+  const takenOver = (row, later) =>
+    later.some((next) => !['failed', 'expired', 'discarded'].includes(next.status)) ||
+    Boolean((later.at(-1) || row).advanced_at);
+
+  /**
+   * Hands a message to the next channel and records that this happened, or
+   * why none of the remaining channels could take over.
    *
    * @param {object} row
    * @param {string} code - Why: the error, or NOT_DELIVERED_IN_TIME.
@@ -249,10 +281,11 @@ function createOutbox(ctx, deps) {
   async function next(row, code) {
     const result = await onFailure(row, code);
     if (!hasNext(row)) return;
-    await ctx
-      .knex(T.messages)
-      .where('id', row.id)
-      .update({ advance_at: null, ...(result ? { advanced_at: ctx.now() } : {}) });
+    const values = { advance_at: null };
+    if (result?.channel) values.advanced_at = ctx.now();
+    if (result?.skipped?.length) values.skipped = JSON.stringify([...parseJson(row.skipped, []), ...result.skipped]);
+    await ctx.knex(T.messages).where('id', row.id).update(values);
+    if (result && !result.channel) await event(row.id, 'no-next-channel', result.code);
   }
 
   /**
@@ -923,16 +956,15 @@ function createOutbox(ctx, deps) {
         .knex(T.events)
         .where('message_id', row.id)
         .orderBy([{ column: 'at' }, { column: 'id' }]);
-      const fallbacks = await ctx
-        .knex(T.messages)
-        .where('fallback_of', row.id)
-        .select('document_id', 'channel', 'status');
+      const fallbacks = await successors(row);
       const recipients = await deps.contacts.recipientsByIds([row.contact_id]);
       return {
         ...toDto(row),
         recipient: recipients.get(row.contact_id) || null,
         timeline: events.map((e) => ({ type: e.type, code: e.code || null, at: Number(e.at) })),
         fallbacks: fallbacks.map((f) => ({ id: f.document_id, channel: f.channel, status: f.status })),
+        // Sending again needs a confirmation: the contact may get it twice.
+        takenOver: takenOver(row, fallbacks),
       };
     },
 
@@ -992,13 +1024,16 @@ function createOutbox(ctx, deps) {
      * @param {string} documentId
      * @param {{confirmDuplicateRisk?: boolean}} [options]
      * @returns {Promise<object>} DTO
+     * @throws {MessageGateError} NOT_FOUND, STATE_CHANGED, PAYLOAD_PURGED, DEADLINE_PASSED, and
+     *   CONFIRMATION_REQUIRED when the contact may already have it (outcome unknown, or another channel took over)
      */
     async retry(documentId, { confirmDuplicateRisk = false } = {}) {
       const row = await api.getRow(documentId);
       if (!row) throw new MessageGateError('NOT_FOUND');
       if (!['failed', 'uncertain', 'expired'].includes(row.status)) throw new MessageGateError('STATE_CHANGED');
-      if (row.status === 'uncertain' && !confirmDuplicateRisk) throw new MessageGateError('CONFIRMATION_REQUIRED');
       if (!row.payload_sealed) throw new MessageGateError('PAYLOAD_PURGED');
+      if (!confirmDuplicateRisk && (row.status === 'uncertain' || takenOver(row, await successors(row))))
+        throw new MessageGateError('CONFIRMATION_REQUIRED');
       const now = ctx.now();
       if (row.not_after_fixed && Number(row.not_after) <= now) throw new MessageGateError('DEADLINE_PASSED');
       const notAfter = row.not_after_fixed

@@ -153,6 +153,22 @@ function createCompositions(ctx, deps) {
   }
 
   /**
+   * Refuses to replace a one-time code template of Meta before anything is
+   * stored, so that a message is saved completely or not at all.
+   *
+   * @param {{key: string, language: string}} entry
+   * @param {string[]} replace
+   * @returns {Promise<void>}
+   * @throws {MessageGateError} AUTH_TEMPLATE_FROM_META
+   */
+  async function checkReplace(entry, replace) {
+    if (!replace.length) return;
+    const existing = await siblings(entry);
+    const channel = replace.find((name) => existing.get(name)?.category === 'AUTHENTICATION');
+    if (channel) throw new MessageGateError('AUTH_TEMPLATE_FROM_META', undefined, { field: 'channels', channel });
+  }
+
+  /**
    * @param {object} row
    * @param {Map<string, object>} rows - Template rows by channel.
    * @returns {object}
@@ -277,6 +293,7 @@ function createCompositions(ctx, deps) {
     async create(input) {
       const { replace, rest } = options(input);
       const { data, compiled, variables } = check(rest);
+      await checkReplace(data, replace);
       const now = ctx.now();
       const row = {
         document_id: newId(),
@@ -328,6 +345,7 @@ function createCompositions(ctx, deps) {
         channels: rest.channels ?? current.channels,
         isActive: rest.isActive ?? current.isActive,
       });
+      await checkReplace(row, replace);
       const saved = await ctx
         .knex(T.compositions)
         .where({ id: row.id, version: version ?? row.version })

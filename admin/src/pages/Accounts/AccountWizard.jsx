@@ -114,7 +114,7 @@ const fieldTexts = (t) => ({
     label: t('accounts.field.twilioFallback', 'Let Twilio fall back to SMS by itself'),
     hint: t(
       'accounts.field.twilioFallback.hint',
-      "Off: MessageGate's routing chain decides the next channel (recommended). On: attachments are limited to 5 MB, the MMS limit."
+      "Off: MessageGate's routing chain decides the next channel (recommended). On: Twilio sends an SMS before WhatsApp and Telegram are tried, and attachments are limited to 5 MB, the MMS limit."
     ),
   },
 });

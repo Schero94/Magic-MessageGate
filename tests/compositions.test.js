@@ -103,6 +103,48 @@ test('editing updates the templates; only a changed text needs a new approval', 
   await assert.rejects(core.compositions.update(dto.id, { version: 3, name: 'x' }), { code: 'STATE_CHANGED' });
 });
 
+test('what no provider stores costs no approval: the instruction for numbered answers', async () => {
+  const core = await allChannels(fake);
+  const dto = await core.compose();
+  const card = await core.templates.resolve('rcs', 'appointment', 'de');
+  const message = { ...QUESTION, answers: { ...QUESTION.answers, prompt: 'Antworte mit der Zahl.' } };
+  const next = await core.compositions.update(dto.id, { message });
+  assert.equal(next.templates.whatsapp.approvalStatus, 'APPROVED');
+  assert.equal(next.templates.rcs.approvalStatus, 'APPROVED');
+  const after = await core.templates.resolve('rcs', 'appointment', 'de');
+  assert.equal(JSON.parse(after.content).contentSid, JSON.parse(card.content).contentSid, 'the card at Twilio stays');
+  const { request } = await sentOn(core, 'sms');
+  assert.match(request.form.text, /Antworte mit der Zahl/);
+
+  // Another answer changes the buttons, so both need a new review.
+  const options = [...QUESTION.answers.options.slice(0, 2), { title: 'Später', payload: 'later' }];
+  const changed = await core.compositions.update(dto.id, {
+    message: { ...QUESTION, answers: { kind: 'buttons', options } },
+  });
+  assert.equal(changed.templates.whatsapp.approvalStatus, 'DRAFT');
+  assert.equal(changed.templates.rcs.approvalStatus, 'DRAFT');
+});
+
+test('a one-time code template of Meta cannot be replaced, and nothing is stored half', async () => {
+  const core = await allChannels(fake);
+  const code = await core.templates.create({
+    key: 'appointment',
+    channel: 'whatsapp',
+    language: 'de',
+    name: 'Code',
+    content: { body: 'Code' },
+  });
+  await core.knex('mg_templates').where('document_id', code.id).update({ category: 'AUTHENTICATION' });
+  const refused = { code: 'AUTH_TEMPLATE_FROM_META', details: { field: 'channels', channel: 'whatsapp' } };
+  await assert.rejects(core.compositions.create(input({ replace: ['whatsapp'] })), refused);
+  assert.deepEqual(await core.compositions.list(), []);
+  assert.equal((await core.templates.list()).length, 1);
+
+  const dto = await core.compositions.create(input());
+  await assert.rejects(core.compositions.update(dto.id, { name: 'Neu', replace: ['whatsapp'] }), refused);
+  assert.equal((await core.compositions.get(dto.id)).name, 'Termin');
+});
+
 test('a deselected channel is switched off, not deleted, and comes back with its approval', async () => {
   const core = await allChannels(fake);
   const dto = await core.compose();

@@ -12,7 +12,7 @@ const { DEFAULTS } = require('../server/src/core/settings');
 const { SANDBOX_NUMBERS } = require('../server/src/testing/numbers');
 const { startFakeProviders } = require('./helpers/fake-providers');
 const { makeCore, CREDS, PHONE } = require('./helpers/core');
-const { allChannels, SERVICE } = require('./helpers/channels');
+const { allChannels, QUESTION, SERVICE, VARS } = require('./helpers/channels');
 
 let fake;
 test.before(async () => {
@@ -55,6 +55,95 @@ test('new installations: RCS, WhatsApp, Telegram, then SMS; each failure moves o
     { channel: 'whatsapp', code: 'SUPPRESSED' },
     { channel: 'telegram', code: 'SUPPRESSED' },
   ]);
+});
+
+/** RCS, WhatsApp and Telegram fail one after the other. */
+async function failUntilSms(core, id) {
+  await core.work();
+  await core.hook.status(await core.outbox.getRow(id), 'failed', 63036);
+  await core.work();
+  await core.hook.status((await core.rowsOf()).at(-1), 'failed', 131026);
+  fake.queue('telegram.send', {
+    status: 403,
+    json: { ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' },
+  });
+  await core.work();
+}
+
+test('a value that only the SMS needs is missed at once, not when the SMS is the last channel left', async () => {
+  const core = await allChannels(fake);
+  const dto = await core.compose();
+  await core.compositions.update(dto.id, { message: { ...QUESTION, texts: { sms: 'Termin {{date}} {{place}}' } } });
+  await core.approve();
+  await assert.rejects(core.sendIt(), { code: 'MISSING_VARIABLE' });
+  const { id, channel } = await core.sendIt({ variables: { ...VARS, place: 'Halle 2' } });
+  assert.equal(channel, 'rcs');
+  await failUntilSms(core, id);
+  assert.equal((await core.rowsOf()).at(-1).status, 'sent');
+  assert.match(fake.of('seven.send').at(-1).form.text, /Halle 2/);
+});
+
+test('sending a failed message again needs a confirmation while another channel carries it', async () => {
+  const core = await allChannels(fake);
+  await core.compose();
+  const { id } = await core.sendIt();
+  await failUntilSms(core, id);
+  const detail = await core.messageLog.get(id);
+  assert.deepEqual(path(detail.fallbacks), [
+    ['whatsapp', 'failed'],
+    ['telegram', 'failed'],
+    ['sms', 'sent'],
+  ]);
+  assert.equal(detail.takenOver, true);
+  await assert.rejects(core.outbox.retry(id), { code: 'CONFIRMATION_REQUIRED' });
+
+  // When every channel failed, nobody can get it twice.
+  await core.hook.status((await core.rowsOf()).at(-1), 'failed', 'NOTDELIVERED');
+  assert.equal((await core.rowsOf()).at(-1).status, 'failed');
+  assert.equal((await core.messageLog.get(id)).takenOver, false);
+  assert.equal((await core.outbox.retry(id)).status, 'queued');
+});
+
+test('a channel that cannot show the message later is passed over instead of ending the chain', async () => {
+  const core = await allChannels(fake);
+  await core.compose({
+    ...QUESTION,
+    actions: [{ type: 'link', title: 'Anfahrt', url: '{{route}}' }],
+  });
+  // Telegram refuses the address as a button; everywhere else it is text.
+  const { id } = await core.sendIt({ variables: { ...VARS, route: 'karte.example.test/x' } });
+  await core.work();
+  await core.hook.status(await core.outbox.getRow(id), 'failed', 63036);
+  await core.work();
+  await core.hook.status((await core.rowsOf()).at(-1), 'failed', 131026);
+  await core.work();
+  const last = (await core.rowsOf()).at(-1);
+  assert.deepEqual([last.channel, last.status], ['sms', 'sent']);
+  assert.deepEqual((await core.outbox.detail(last.document_id)).skipped, [
+    { channel: 'telegram', code: 'INVALID_VARIABLE', field: 'buttons' },
+  ]);
+});
+
+test('when no channel is left, the message says why', async () => {
+  const core = await allChannels(fake, { channels: ['rcs'] });
+  // Linking the chat was the consent for Telegram.
+  await core.contacts.setConsent(core.contact.id, 'telegram', 'revoked', 'test');
+  await core.compose();
+  const { id } = await core.sendIt();
+  await core.work();
+  await core.hook.status(await core.outbox.getRow(id), 'failed', 63036);
+  const detail = await core.messageLog.get(id);
+  assert.deepEqual(detail.skipped, [
+    { channel: 'whatsapp', code: 'NO_CONSENT' },
+    { channel: 'telegram', code: 'NO_CONSENT' },
+    { channel: 'sms', code: 'NO_CONSENT' },
+  ]);
+  const end = detail.timeline.filter((e) => e.type === 'no-next-channel');
+  assert.deepEqual(
+    end.map((e) => e.code),
+    ['NO_CONSENT']
+  );
+  assert.equal(await core.outbox.advance(), 0, 'and nobody tries again');
 });
 
 test('channels that were never set up are neither an error nor an entry in the log', async () => {

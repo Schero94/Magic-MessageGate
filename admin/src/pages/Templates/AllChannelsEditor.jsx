@@ -420,6 +420,18 @@ export const AllChannelsEditorPage = () => {
 
   const title = isNew ? t('editor.newTitle', 'New template') : saved.name;
   const kept = from && loaded ? labels[loaded.channel] : null;
+  // A new template needs its name first; later the message is what people come for.
+  const basics = (
+    <Basics
+      key={seen}
+      draft={draft}
+      errors={errors}
+      isNew={isNew}
+      keyGiven={Boolean(from)}
+      readOnly={readOnly}
+      onUpdate={update}
+    />
+  );
 
   return (
     <>
@@ -483,15 +495,7 @@ export const AllChannelsEditorPage = () => {
           <Grid.Root gap={6}>
             <Grid.Item col={7} xs={12} s={12} direction="column" alignItems="stretch">
               <Flex direction="column" alignItems="stretch" gap={6}>
-                <Basics
-                  key={seen}
-                  draft={draft}
-                  errors={errors}
-                  isNew={isNew}
-                  keyGiven={Boolean(from)}
-                  readOnly={readOnly}
-                  onUpdate={update}
-                />
+                {isNew ? basics : null}
                 <ComposeText
                   message={draft.message}
                   channels={draft.channels}
@@ -522,6 +526,7 @@ export const AllChannelsEditorPage = () => {
                   onChange={updateVariable}
                   onRename={rename}
                 />
+                {isNew ? null : basics}
                 {!isNew && loaded ? (
                   <CodeCard
                     template={{ key: saved.key, channel: 'auto', language: saved.language, variables: saved.variables }}

@@ -30,7 +30,19 @@ const EVENT_VARIANT = {
   'retry-requested': 'secondary',
   'marked-sent': 'primary',
   'not-delivered': 'warning',
+  'no-next-channel': 'warning',
 };
+
+/**
+ * Reason of an entry in the timeline. Why no other channel could take over is
+ * a reason of MessageGate itself, all others come from the provider.
+ *
+ * @param {(id: string, def: string, values?: object) => string} t - Translator.
+ * @param {{ type: string, code: string | null }} event - Timeline entry.
+ * @returns {string | null} Text, or null when only the code is known.
+ */
+const eventReason = (t, { type, code }) =>
+  type === 'no-next-channel' ? t('message.skippedBelow', 'see the skipped channels') : reasonText(t, code);
 
 /**
  * Label and value pair in the detail grid.
@@ -50,13 +62,14 @@ const Fact = ({ label, children }) => (
 );
 
 /**
- * Retry with the duplicate-risk confirmation for uncertain messages: the
- * confirm button stays disabled until the risk is acknowledged.
+ * Retry with the duplicate-risk confirmation for messages that the contact
+ * may already have: the confirm button stays disabled until the risk is
+ * acknowledged.
  *
- * @param {{ needsConfirm: boolean, onRetry: (confirm: boolean) => Promise<void> }} props - Props.
+ * @param {{ needsConfirm: boolean, takenOver: boolean, onRetry: (confirm: boolean) => Promise<void> }} props - Props.
  * @returns {JSX.Element} Retry action.
  */
-const RetryAction = ({ needsConfirm, onRetry }) => {
+const RetryAction = ({ needsConfirm, takenOver, onRetry }) => {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [ack, setAck] = useState(false);
@@ -103,12 +116,17 @@ const RetryAction = ({ needsConfirm, onRetry }) => {
       >
         <Flex direction="column" alignItems="stretch" gap={4}>
           <Typography>
-            {needsConfirm
+            {takenOver
               ? t(
-                  'message.retry.uncertainBody',
-                  'The provider did not confirm the first attempt. If it went through, the contact gets the message twice.'
+                  'message.retry.takenOverBody',
+                  'Another channel took over this message, see "Fallback messages". If it arrived there, the contact gets it twice.'
                 )
-              : t('message.retry.body', 'MessageGate queues the message again with a fresh retry budget.')}
+              : needsConfirm
+                ? t(
+                    'message.retry.uncertainBody',
+                    'The provider did not confirm the first attempt. If it went through, the contact gets the message twice.'
+                  )
+                : t('message.retry.body', 'MessageGate queues the message again with a fresh retry budget.')}
           </Typography>
           {needsConfirm ? (
             <Checkbox checked={ack} onCheckedChange={(value) => setAck(value === true)}>
@@ -366,7 +384,7 @@ export const MessageDetailModal = ({ id, onOpen, onClose, onChanged }) => {
                       {event.code ? (
                         <Typography variant="pi" textColor="neutral700">
                           {event.code}
-                          {reasonText(t, event.code) ? ` · ${reasonText(t, event.code)}` : ''}
+                          {eventReason(t, event) ? ` · ${eventReason(t, event)}` : ''}
                         </Typography>
                       ) : null}
                       <Box marginLeft="auto">
@@ -385,12 +403,12 @@ export const MessageDetailModal = ({ id, onOpen, onClose, onChanged }) => {
                     {t('message.skipped', 'Channels that were skipped')}
                   </Typography>
                   <Flex tag="ul" direction="column" alignItems="stretch" gap={2}>
-                    {m.skipped.map(({ channel, code }) => (
+                    {m.skipped.map(({ channel, code, field }) => (
                       <Flex tag="li" key={channel} gap={2} wrap="wrap" alignItems="baseline">
                         <Typography fontWeight="semiBold" textColor="neutral800">
                           {channels[channel] || channel}
                         </Typography>
-                        <Typography textColor="neutral600">{codeMessage(t, code) || code}</Typography>
+                        <Typography textColor="neutral600">{codeMessage(t, code, { field }) || code}</Typography>
                       </Flex>
                     ))}
                   </Flex>
@@ -461,7 +479,13 @@ export const MessageDetailModal = ({ id, onOpen, onClose, onChanged }) => {
                   onConfirm={markSent}
                 />
               ) : null}
-              {allowed.retry ? <RetryAction needsConfirm={allowed.retryNeedsConfirm} onRetry={retry} /> : null}
+              {allowed.retry ? (
+                <RetryAction
+                  needsConfirm={allowed.retryNeedsConfirm}
+                  takenOver={m.takenOver === true}
+                  onRetry={retry}
+                />
+              ) : null}
             </Flex>
           ) : null}
         </Modal.Footer>

@@ -45,6 +45,17 @@ Playwright, Chromium headless.
 
 Databases of 1.6.0 with saved and with never-saved settings, on SQLite and PostgreSQL: two processes update at the same time, a message queued before the update is delivered after it, a saved channel order stays, 1.6.0 still starts and sends on the updated database, and the new version starts again after that.
 
+## Review before the merge
+
+A second pass over the finished branch found four mistakes, each now covered by a test:
+
+- A value used only in the SMS text was not asked for when sending, so the chain ended without an SMS. All channels now ask for all values, and a channel that cannot show the message later is passed over.
+- Changing only the instruction for numbered answers reset the approval at Meta and the card at Twilio.
+- Replacing a one-time code template of Meta left a half-saved message.
+- **Retry** on a failed message did not ask although another channel had taken over (also in 1.6.0).
+
+The layout matrix ran again after the changes (392 screens, no problem), together with the click path, the update of a 1.6.0 database and the load test on SQLite and PostgreSQL.
+
 ## Not done
 
 - Live providers. Requests and webhooks are checked against the published specifications (see [contract tests](../contract-tests.md)), but no real phone received these messages.

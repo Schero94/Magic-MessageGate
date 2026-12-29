@@ -17,7 +17,7 @@ const { MessageGateError } = require('../utils/errors');
 const engine = require('../utils/template-engine');
 const { newId, parseJson } = require('./context');
 
-const { numberedAnswers } = require('../shared/compose.mjs');
+const { numberedAnswers, defaultPrompt } = require('../shared/compose.mjs');
 
 const KEY = /^[a-z][a-z0-9_]{0,119}$/;
 const LANGUAGE = /^[a-z]{2,3}(_[A-Z]{2})?$/;
@@ -62,6 +62,26 @@ const answersContent = z
       .max(10),
   })
   .strict();
+
+/**
+ * What a provider stores and approves. The answers are our own notes on the
+ * buttons and the text (list label, way back from "1"), so changing only them
+ * must not cost an approval.
+ *
+ * @param {object} content
+ * @returns {object}
+ */
+const reviewed = ({ answers: _answers, ...content }) => content;
+
+/**
+ * @param {object} answers
+ * @param {{language: string}} template
+ * @returns {object} Answers with the instruction for an SMS.
+ */
+const withPrompt = (answers, { language }) => ({
+  ...answers,
+  prompt: answers.prompt || defaultPrompt(language, answers.multiple),
+});
 
 /** File of the media library that belongs to the template. */
 const mediaContent = z
@@ -388,11 +408,11 @@ function createTemplates(ctx, deps) {
     }
     const given = new Map((data.variables || []).map((v) => [v.name, v]));
     const variables = names.map((name) => variableDef.parse({ ...(given.get(name) || {}), name }));
-    // A cross-channel message is sent with one set of variables. Where a
-    // channel has a shorter text of its own, the unused ones are optional.
+    // A cross-channel message is sent with one set of variables. Every channel
+    // asks for all of them: a value that only the SMS needs has to be missed
+    // when the message is sent, not when the SMS is the last channel left.
     if (allVariables)
-      for (const [name, def] of given)
-        if (!names.includes(name)) variables.push(variableDef.parse({ ...def, required: false }));
+      for (const [name, def] of given) if (!names.includes(name)) variables.push(variableDef.parse(def));
     return { content: content.data, variables };
   }
 
@@ -616,7 +636,7 @@ function createTemplates(ctx, deps) {
           delete copy.variableOrder;
           return copy;
         };
-        const sameCard = JSON.stringify(strip(content)) === JSON.stringify(strip(current.content));
+        const sameCard = JSON.stringify(reviewed(strip(content))) === JSON.stringify(reviewed(strip(current.content)));
         const manualSid = content.contentSid && content.contentSid !== current.content.contentSid;
         if (!manualSid) {
           content = sameCard
@@ -630,6 +650,10 @@ function createTemplates(ctx, deps) {
       }
       const contentChanged =
         JSON.stringify(content) !== JSON.stringify(current.content) || parsed.data.category !== current.category;
+      const needsReview =
+        contentChanged &&
+        (JSON.stringify(reviewed(content)) !== JSON.stringify(reviewed(current.content)) ||
+          parsed.data.category !== current.category);
       await ctx
         .knex(T.templates)
         .where('id', row.id)
@@ -643,7 +667,7 @@ function createTemplates(ctx, deps) {
           version: contentChanged ? Number(row.version) + 1 : Number(row.version),
           approval_status:
             row.channel === 'whatsapp'
-              ? contentChanged
+              ? needsReview
                 ? 'DRAFT'
                 : row.approval_status
               : initialStatus(row.channel, content),
@@ -757,7 +781,7 @@ function createTemplates(ctx, deps) {
           card,
           // Sent as SMS when the Twilio account falls back by itself: answers as numbers, like our own SMS.
           text: engine.safeSlice(
-            [c.title && numbered(c.title), numbered(c.text), c.answers && numberedAnswers(c.answers)]
+            [c.title && numbered(c.title), numbered(c.text), c.answers && numberedAnswers(withPrompt(c.answers, dto))]
               .filter(Boolean)
               .join('\n\n'),
             1600

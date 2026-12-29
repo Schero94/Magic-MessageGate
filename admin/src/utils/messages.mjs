@@ -4,7 +4,7 @@
  */
 
 /**
- * @param {{status: string, phase?: string, hasPayload?: boolean, notAfter?: number}} message - Message DTO.
+ * @param {{status: string, phase?: string, hasPayload?: boolean, notAfter?: number, takenOver?: boolean}} message - Message DTO.
  * @returns {{retry: boolean, discard: boolean, markSent: boolean, retryNeedsConfirm: boolean, retryBlockedBy: null | 'payload'}} Allowed actions.
  */
 export function messageActions(message) {
@@ -12,7 +12,7 @@ export function messageActions(message) {
   return {
     retry: retryable && message.hasPayload === true,
     retryBlockedBy: retryable && message.hasPayload !== true ? 'payload' : null,
-    retryNeedsConfirm: message.status === 'uncertain',
+    retryNeedsConfirm: message.status === 'uncertain' || message.takenOver === true,
     discard:
       ['failed', 'uncertain', 'expired'].includes(message.status) ||
       (message.status === 'queued' && message.phase === 'queued'),

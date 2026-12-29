@@ -130,5 +130,6 @@ export const eventLabels = (t) => ({
   expired: t('event.expired', 'Deadline passed'),
   discarded: t('event.discarded', 'Discarded by an admin'),
   'marked-sent': t('event.markedSent', 'Marked as sent by an admin'),
-  'not-delivered': t('event.notDelivered', 'No delivery report in time, next channel started'),
+  'not-delivered': t('event.notDelivered', 'No delivery report in time'),
+  'no-next-channel': t('event.noNextChannel', 'No other channel could take over'),
 });

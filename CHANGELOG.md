@@ -22,7 +22,7 @@ The database updates itself on the first start. With several Strapi instances, s
 * **WhatsApp:** call buttons in templates, a fixed code in the copy button, and lists and link buttons within 24 hours of a message from the contact.
 * **RCS:** up to 11 buttons on a card instead of 4.
 * **Next channel without a delivery report** (Settings, off by default). If RCS or WhatsApp accept a message but report no delivery in time, the next channel follows. The contact can then get the message twice, for example when the phone was only off. `fallbackAfterMinutes` sets the time for a single message.
-* The message details list the channels that were skipped, with the reason, and when the next channel takes over.
+* The message details list the channels that were skipped, with the reason, and when the next channel takes over. When no channel is left, they say so.
 * The settings explain for each channel what is known before sending and what only the attempt shows.
 * For tests: the sandbox number `+4915550000010` never gets a delivery report, and `simulateInbound({ channel: 'sms', text: '2' })` answers the last question.
 
@@ -34,6 +34,8 @@ The database updates itself on the first start. With several Strapi instances, s
 
 ### Fixed
 
+* **Retry** on a failed message asks first when another channel took over. Before, the contact could get the message twice. In code, `messages.retry()` then needs `confirmDuplicateRisk: true`.
+* When the next channel could not show a message, for example because a value was missing, the remaining channels were not tried.
 * A delivery report that arrived before the provider had answered the send request was lost, so the message stayed on "sent". When "delivered" and "read" arrived at the same moment, one of them could be lost.
 * If a process stopped right after a message had failed, the next channel was never tried.
 * Under load, Telegram messages could be held back longer than the limits require.
