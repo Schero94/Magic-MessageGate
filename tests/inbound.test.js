@@ -526,7 +526,8 @@ test('sandbox: deterministic outcomes by magic number, simulated inbound with me
   });
   await core.accounts.create({ channel: 'sms', provider: 'seven', name: 'SMS', config: CREDS.seven });
   const { revision } = await core.settings.getWithRevision();
-  await core.settings.save({ ...DEFAULTS, requireConsent: false }, revision);
+  const routing = { ...DEFAULTS.routing, defaultChain: ['whatsapp', 'rcs', 'sms'] };
+  await core.settings.save({ ...DEFAULTS, requireConsent: false, routing }, revision);
   const drain = async () => {
     for (let i = 0; i < 10; i += 1) if (!(await core.outbox.tick()).claimed) break;
   };

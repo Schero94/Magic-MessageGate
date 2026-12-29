@@ -3,6 +3,8 @@
  */
 
 export const BOUNDS = {
+  // 0: only a failure starts the next channel; at most one day.
+  nextChannelAfterMinutes: [0, 1440],
   cacheDays: [1, 365],
   monthlyBudget: [0, 1_000_000],
   messageDays: [1, 3650],
@@ -27,6 +29,8 @@ export function validateSettings(s) {
   const errors = {};
   if (!/^[A-Z]{2}$/.test(String(s.defaultCountry || ''))) errors.defaultCountry = 'invalid';
   if (!s.routing?.defaultChain?.length) errors['routing.defaultChain'] = 'emptyChain';
+  if (!inRange(s.routing?.nextChannelAfterMinutes ?? 0, BOUNDS.nextChannelAfterMinutes))
+    errors['routing.nextChannelAfterMinutes'] = 'range';
   const ids = new Set();
   (s.routing?.rules || []).forEach((rule, i) => {
     if (!String(rule.name || '').trim()) errors[`routing.rules.${i}.name`] = 'required';
@@ -68,6 +72,40 @@ export function moveInChain(chain, index, direction) {
   return next;
 }
 
+/** Channels that may only stand at the end: SMS after the messengers, email after everything. */
+const LAST = ['sms', 'email'];
+
+/**
+ * Whether SMS stands behind every messenger. Orders saved by an older
+ * version can differ.
+ *
+ * @param {string[]} chain - Chain.
+ * @returns {boolean} In order.
+ */
+export const isSmsLast = (chain) => String(chain) === String(smsLast(chain));
+
+/**
+ * @param {string[]} chain - Chain.
+ * @returns {string[]} The same channels with SMS, then email, at the end.
+ */
+export const smsLast = (chain) => [
+  ...chain.filter((channel) => !LAST.includes(channel)),
+  ...LAST.filter((channel) => chain.includes(channel)),
+];
+
+/**
+ * Whether an entry can move without leaving the place it has to keep.
+ *
+ * @param {string[]} chain - Chain.
+ * @param {number} index - Entry.
+ * @param {-1 | 1} direction - Up or down.
+ * @returns {boolean} Allowed.
+ */
+export function canMove(chain, index, direction) {
+  const other = chain[index + direction];
+  return Boolean(other) && !LAST.includes(chain[index]) && !LAST.includes(other);
+}
+
 /**
  * New routing rule with a unique id.
  *
@@ -77,5 +115,12 @@ export function moveInChain(chain, index, direction) {
 export function newRule(rules = []) {
   let n = rules.length + 1;
   while (rules.some((r) => r.id === `rule_${n}`)) n += 1;
-  return { id: `rule_${n}`, name: '', templateKeys: [], countries: [], tags: [], chain: ['whatsapp', 'rcs', 'sms'] };
+  return {
+    id: `rule_${n}`,
+    name: '',
+    templateKeys: [],
+    countries: [],
+    tags: [],
+    chain: ['rcs', 'whatsapp', 'telegram', 'sms'],
+  };
 }

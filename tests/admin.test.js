@@ -299,6 +299,21 @@ test('utils: provider credentials, send form, settings, messages, contacts, form
     outgoingWebhook: { enabled: false, url: null, events: [] },
   };
   assert.deepEqual(s.validateSettings(valid), {});
+  const wait = (minutes) =>
+    s.validateSettings({ ...valid, routing: { ...valid.routing, nextChannelAfterMinutes: minutes } });
+  assert.deepEqual([wait(0), wait(1440)], [{}, {}]);
+  assert.equal(wait(-1)['routing.nextChannelAfterMinutes'], 'range');
+  assert.equal(wait(1441)['routing.nextChannelAfterMinutes'], 'range');
+  // SMS keeps its place behind the messengers, email behind everything.
+  assert.deepEqual(s.smsLast(['sms', 'email', 'whatsapp', 'rcs']), ['whatsapp', 'rcs', 'sms', 'email']);
+  assert.equal(s.isSmsLast(['whatsapp', 'sms', 'telegram']), false, 'an order an older version saved');
+  assert.equal(s.isSmsLast(['whatsapp', 'telegram']), true);
+  const chain = ['rcs', 'whatsapp', 'sms'];
+  assert.deepEqual(
+    [s.canMove(chain, 0, -1), s.canMove(chain, 0, 1), s.canMove(chain, 1, 1), s.canMove(chain, 2, -1)],
+    [false, true, false, false]
+  );
+  assert.deepEqual(s.newRule().chain, ['rcs', 'whatsapp', 'telegram', 'sms']);
   assert.equal(
     s.validateSettings({ ...valid, outgoingWebhook: { enabled: true, url: null, events: [] } })['outgoingWebhook.url'],
     'required'

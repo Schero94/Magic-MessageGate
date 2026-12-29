@@ -11,7 +11,7 @@
 [![Strapi 5.38+](https://img.shields.io/badge/Strapi-5.38%2B-4945FF.svg)](https://github.com/Schero94/Magic-MessageGate#quick-start)
 [![Documentation site](https://img.shields.io/badge/docs-project%20site-6d4aff.svg)](https://schero94.github.io/Magic-MessageGate/)
 
-Send a template from your Strapi code, or from any other service, with one call. MessageGate picks the channel, fills in the variables, sends the message exactly once, follows it from _sent_ to _delivered_ to _read_, and falls back to RCS and SMS when WhatsApp can't reach the number. Replies come back as events with their text, button and files, so your code can answer them. It only uses the official provider APIs, so there is no WhatsApp Web session that can get your number banned.
+Send a template from your Strapi code, or from any other service, with one call. MessageGate picks the channel, fills in the variables, sends the message exactly once, follows it from _sent_ to _delivered_ to _read_, and moves on to the next channel when one can't reach the number: RCS, then WhatsApp, then Telegram, and SMS last. Replies come back as events with their text, button and files, so your code can answer them. It only uses the official provider APIs, so there is no WhatsApp Web session that can get your number banned.
 
 **send → receive → process → automate**: `messages.send` → `messagegate.message.received` → `inbound.get` / `inbound.getMedia` / `conversations.history` → `messages.reply` → `inbound.markProcessed`.
 
@@ -20,6 +20,7 @@ Send a template from your Strapi code, or from any other service, with one call.
 ## Features
 
 - **Four channels, one API.** WhatsApp through Meta's Cloud API, RCS through Twilio, Telegram through the Bot API, SMS through seven.io or Twilio. No vendor SDKs; each provider is a small HTTPS client.
+- **One message for all channels.** Write it once, with answer buttons, a list, a question, links, a call button or a code to copy. Every channel gets its own form: a rich card on RCS, a template with buttons on WhatsApp, buttons or a real poll on Telegram, numbered answers by SMS. The preview shows all four. A tap, a vote and an SMS with "2" arrive as the same kind of answer. [How it works](#one-message-for-all-channels).
 - **Templates with variables and buttons.** Start from a ready text (order shipped, appointment, payment, pickup, feedback) in five languages or from an empty one, insert variables from a menu, add languages and channels under one key, send a test and copy the code. The editor has a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi; RCS cards become Twilio Content templates.
 - **Attachments.** Send a PDF, image or video from the media library or a public https URL. WhatsApp, RCS and Telegram carry the file; SMS gets a short signed download link that expires.
 - **A log of who got what.** The message list shows the number, the sent text, the status and whether the contact answered. Open a message to read the replies, each with the number it came from. Filter by number, reply, template, status, channel or date, export the result as CSV, or read the same log through the API.
@@ -27,25 +28,25 @@ Send a template from your Strapi code, or from any other service, with one call.
 - **Testable.** A dry run shows the route and the rendered message without sending; a sandbox mode with magic test numbers runs your app tests without network or cost.
 - **Exactly once.** A durable outbox in your database. Each message is sent once, also with several Strapi processes, and the same `idempotencyKey` never sends twice.
 - **Delivery and read tracking.** Every message has a timeline: queued → sent → delivered → read, or failed with a reason in plain language.
-- **Fallback chain.** WhatsApp → RCS → SMS. A number that isn't on WhatsApp or can't receive RCS is remembered, so the next message skips that channel. E-mail through [Magic Mail](https://github.com/Schero94/Magic-Mail) is an opt-in last step and off by default; MessageGate never sends e-mail itself.
+- **Automatic channel choice.** RCS → WhatsApp → Telegram → SMS, in the order you set, with SMS always last. A channel that isn't set up or can't reach the contact is skipped, and a failed message goes to the next one. A number that isn't on WhatsApp or can't receive RCS is remembered. E-mail through [Magic Mail](https://github.com/Schero94/Magic-Mail) is an opt-in last step and off by default; MessageGate never sends e-mail itself.
 - **Routing rules.** Choose the channel order per template, tag or country.
 - **Consent built in.** Consent per channel, STOP keywords (`STOP`, `STOPP`, `ABMELDEN`, `UNSUBSCRIBE`, editable), GDPR export and erasure per contact.
 - **Number checks.** A free format check (valid, mobile or landline), plus optional paid checks with a shared cache and monthly budget: Twilio line type and seven.io HLR (is the number assigned?). Sends to unassigned numbers can stop before they cost anything.
 - **Safe retries.** Retries after about 1, 5 and 15 minutes, only when the provider provably did not take the message. When the outcome is unknown, the message becomes _uncertain_ and an admin decides, instead of risking a duplicate.
 - **An admin that looks like Strapi.** Built only from the Strapi Design System, in English, German, French, Spanish and Portuguese, light and dark, down to phone width.
-- **Ready for several instances.** Tested with 8 processes on one PostgreSQL database (Railway replicas, pm2 cluster mode).
+- **Ready for several instances.** Tested with 8 processes on one PostgreSQL database (Railway replicas, pm2 cluster mode), and with 200 contacts who get a message and answer it at the same time ([numbers](#running-several-instances)).
 
 ## What the official APIs allow
 
 People often ask for things that WhatsApp, Telegram and SMS providers don't offer. Here is what is possible:
 
-| Question                | WhatsApp (Cloud API)                                                                                                                          | Telegram (Bot API)                   | SMS                          | What MessageGate does                                                                                                                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Does the number exist?  | No check before sending. Error 131026 on the first send means WhatsApp could not deliver (not on WhatsApp, terms not accepted, or an old app) | Only for people who started your bot | Paid carrier lookups exist   | Free format check; optional Twilio line-type lookup (cached, budget-capped); learns "not reachable on WhatsApp" from the first send and tries again later                                                     |
-| Is the person online?   | Not available                                                                                                                                 | Not available                        | Not available                | Shows the **last activity** instead: last reply, last delivery, last read                                                                                                                                     |
-| Has the person read it? | Yes, a `read` status, unless the recipient turned read receipts off                                                                           | No read receipts for bots            | Delivery receipt only        | A timeline per message and a read rate per template; read rates are a lower bound                                                                                                                             |
-| Can it receive RCS?     | –                                                                                                                                             | –                                    | Twilio has no RCS lookup API | Sends with RCS and falls back to SMS on error 63036, which can also mean the phone is off or offline, so RCS is tried again later. With Twilio's own SMS fallback on, Twilio checks RCS support when it sends |
-| Is the number active?   | –                                                                                                                                             | –                                    | HLR lookups (paid)           | Optional seven.io HLR check, cached; can stop sends to unassigned numbers (`NUMBER_INACTIVE`)                                                                                                                 |
+| Question                | WhatsApp (Cloud API)                                                                                                                          | Telegram (Bot API)                   | SMS                          | What MessageGate does                                                                                                                                                                                                    |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Does the number exist?  | No check before sending. Error 131026 on the first send means WhatsApp could not deliver (not on WhatsApp, terms not accepted, or an old app) | Only for people who started your bot | Paid carrier lookups exist   | Free format check; optional Twilio line-type lookup (cached, budget-capped); learns "not reachable on WhatsApp" from the first send and tries again later                                                                |
+| Is the person online?   | Not available                                                                                                                                 | Not available                        | Not available                | Shows the **last activity** instead: last reply, last delivery, last read                                                                                                                                                |
+| Has the person read it? | Yes, a `read` status, unless the recipient turned read receipts off                                                                           | No read receipts for bots            | Delivery receipt only        | A timeline per message and a read rate per template; read rates are a lower bound                                                                                                                                        |
+| Can it receive RCS?     | –                                                                                                                                             | –                                    | Twilio has no RCS lookup API | Sends with RCS and moves on to the next channel on error 63036, which can also mean the phone is off or offline, so RCS is tried again later. With Twilio's own SMS fallback on, Twilio checks RCS support when it sends |
+| Is the number active?   | –                                                                                                                                             | –                                    | HLR lookups (paid)           | Optional seven.io HLR check, cached; can stop sends to unassigned numbers (`NUMBER_INACTIVE`)                                                                                                                            |
 
 ## Quick start
 
@@ -100,9 +101,9 @@ _Who got which message, whether it arrived and whether they answered._
 
 _A new template starts from a ready text._
 
-![Template editor with a live WhatsApp preview](https://schero94.github.io/Magic-MessageGate/img/template-editor.png)
+![Template for all channels: the message with its answers on the left, the preview per channel on the right](https://schero94.github.io/Magic-MessageGate/img/template-editor.png)
 
-_Template editor with a live WhatsApp preview._
+_One message for all channels, with a preview of each._
 
 ![Inbox as a messenger: conversations on the left, a chat with a photo, replies and delivery ticks on the right](https://schero94.github.io/Magic-MessageGate/img/inbox-conversation.png)
 
@@ -180,6 +181,8 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
 
 MessageGate paces Telegram like the [Bot FAQ](https://core.telegram.org/bots/faq) asks: at most one message per second to a chat and 30 per second per bot (set a different `perSecond` limit on the account if your bot has paid broadcasts). Messages over the limit wait a second; they do not count as a failed attempt.
 
+Telegram messages can carry buttons with answers, links and codes to copy, a photo or a PDF, and [polls](https://core.telegram.org/bots/api#sendpoll) whose votes are assigned to the contact. A bot connected before version 1.7 needs **Test connection** once before Telegram reports votes; until then a question goes out with buttons.
+
 ### SMS (seven.io or Twilio)
 
 - **seven.io**: API key, signing key for status reports, sender ID. The same account can run the paid HLR check.
@@ -195,7 +198,7 @@ Webhook URLs and file links follow `api.rest.prefix` from `config/api` (default 
 ### RCS (Twilio)
 
 1. Get an RCS sender approved in the Twilio Console and add it to a **Messaging Service**.
-2. **Accounts → Connect a channel → RCS**: account SID, auth token and the Messaging Service SID. Leave "Let Twilio fall back to SMS" off, so MessageGate's chain decides (WhatsApp → RCS → SMS) and every step has its own timeline.
+2. **Accounts → Connect a channel → RCS**: account SID, auth token and the Messaging Service SID. Leave "Let Twilio fall back to SMS" off, so MessageGate's chain decides (RCS → WhatsApp → Telegram → SMS) and every step has its own timeline.
 3. Set the account's webhook URL as the Messaging Service's status callback and incoming-message URL.
 4. Grant `rcs` consent for contacts like for the other channels. Plain RCS text templates work at once; rich cards with a title, image and buttons need **Create on Twilio** in the template editor.
 
@@ -208,7 +211,7 @@ Twilio offers no "can this number receive RCS" check. MessageGate tries RCS and 
 ```js
 const messages = strapi.plugin('magic-messagegate').service('messages');
 
-// An order update: WhatsApp first, SMS if the number isn't on WhatsApp.
+// An order update: the first channel that reaches the contact, SMS last.
 const { id, status, channel, duplicate } = await messages.send({
   to: '+4915123456789',
   template: 'order_shipped',
@@ -241,6 +244,48 @@ const detail = await messages.get(id); // status, timeline, sent text, replies
 
 **Variables in WhatsApp buttons.** A URL button can end in one variable, for example `https://shop.example/track/{{order_id}}`. Pass only the suffix (`order_id: 'A-10423'`); WhatsApp appends it to the URL Meta approved, so a variable can never point the button at another site. Copy-code buttons take their value from `variables` too (at most 15 characters).
 
+### One message for all channels
+
+**Templates → Create template** starts with a template for all channels. Write the text once and add what the message needs:
+
+| Part                         | RCS (Twilio)          | WhatsApp                                                 | Telegram                 | SMS                        |
+| ---------------------------- | --------------------- | -------------------------------------------------------- | ------------------------ | -------------------------- |
+| Answers as buttons           | buttons               | buttons, above three behind "See all options"            | buttons                  | numbered: "1 Yes"          |
+| List to choose from          | buttons               | a list within 24 hours of a message, otherwise buttons   | buttons                  | numbered                   |
+| Question (one or more votes) | buttons, one tap each | buttons, one tap each                                    | a poll, votes per person | numbered, also "1 3"       |
+| Link                         | button                | button (up to 2)                                         | button                   | written in the text        |
+| Phone number                 | button                | button (1)                                               | written in the text      | written in the text        |
+| Code to copy                 | written in the text   | button (1, up to 15 characters, WhatsApp sets the label) | button                   | written in the text        |
+| Image, PDF, video            | on the card           | in the header                                            | photo, file or link      | a signed link that expires |
+| **Bold**, _italic_           | plain text            | as written                                               | as written               | plain text                 |
+
+The preview shows each channel and says where it differs. Under the hood, saving creates one normal template per channel with the same key, so approval, versions, sending, log and analytics work as before. WhatsApp templates still need Meta's approval and RCS cards **Create on Twilio**; a channel that isn't ready is skipped when you send. You can write a shorter text for a single channel, and existing templates can be extended with **Use on all channels**.
+
+```js
+const messages = strapi.plugin('magic-messagegate').service('messages');
+
+await messages.send({
+  to: '+4915123456789',
+  template: 'appointment_reminder', // channel: 'auto' is the default
+  variables: { first_name: 'Anna', time: '14:30' },
+  metadata: { appointmentId: 'A-10423' }, // your own reference; stays with the message on every channel
+  idempotencyKey: 'reminder-A-10423',
+});
+
+strapi.eventHub.on('messagegate.message.received', async ({ buttonPayload, replyTo }) => {
+  if (!buttonPayload || !replyTo) return;
+  const { metadata } = await messages.get(replyTo);
+  // buttonPayload: 'yes', whether it was a tap on RCS, WhatsApp or Telegram, a vote, or an SMS with "1".
+  // A question with several answers arrives as 'mon,wed'.
+});
+```
+
+**Which channel is used.** MessageGate goes through RCS, WhatsApp, Telegram and SMS (change the order in **Settings**; SMS stays last). A channel is skipped right away when it has no account, no consent, no finished template or, on Telegram, no linked chat. For RCS and WhatsApp there is no official check in advance, so the first attempt is the check: when it fails, the next channel takes over, and the number is remembered. **Messages** shows for every message which channels were skipped and why.
+
+**When a message is accepted but not delivered,** for example because the phone is off, MessageGate waits by default. With **Settings → Next channel without a delivery report after** (or `fallbackAfterMinutes`), the next channel follows after that time. RCS and WhatsApp may still deliver the first message later: Meta keeps trying for up to 30 days. The contact can then get it twice, and an SMS costs extra. That is why it is off by default. It never applies to Telegram, which sends no delivery reports, nor to a message whose status is _uncertain_.
+
+**Answers by SMS** need an SMS sender that can receive: a phone number, not a name. The number or the exact wording of an answer counts as the answer to the newest question sent to this contact within 72 hours. Everything else stays a normal text, and STOP always opts out.
+
 ### Who got what, and who answered
 
 ```js
@@ -260,7 +305,7 @@ for (const reply of replies.items) {
 
 Filters: `phone`, `contactId`, `replied`, `templateKey`, `status`, `channel`, `from`, `to`, `page`, `pageSize`. Without `revealPhone` numbers are masked.
 
-**How a reply finds its message.** When the contact quotes a message or taps one of its buttons, the provider names it: `replyMatch: 'quoted'`. Most people just write back, and SMS has no quotes at all. Then the reply belongs to the last message sent to that number on that channel within 72 hours (Settings → Inbox and files): `replyMatch: 'recent'`. The admin marks these as "Matched by time". Before an irreversible step, such as a cancellation, check for `quoted` or a button payload.
+**How a reply finds its message.** When the contact quotes a message or taps one of its buttons, the provider names it: `replyMatch: 'quoted'`. Most people just write back, and SMS has no quotes at all. Then the reply belongs to the last message sent to that number on that channel within 72 hours (Settings → Inbox and files): `replyMatch: 'recent'`. The admin marks these as "Matched by time". Before an irreversible step, such as a cancellation, check for `quoted`. A tap on WhatsApp or Telegram and a vote always are, a tap on RCS is when Twilio names the message. An answer typed by SMS is `recent`: it belongs to the newest question.
 
 **What is kept.** The sent text is stored encrypted and deleted with the message after the retention period (90 days). One-time codes are never kept: authentication templates, template keys such as `login_code`, and variables such as `code`, `otp` or `pin`. For any other text that must not be stored, send with `logText: false`; to store no texts at all, turn off **Settings → Data retention → Keep sent texts**.
 
@@ -332,12 +377,14 @@ Files arrive a moment later than the message: wait for `messagegate.media.ready`
 
 ### Recipes
 
-**Appointment confirm or cancel with buttons.** Send a template with two quick-reply buttons (payloads `appt_yes`, `appt_cancel`; Telegram: inline buttons; RCS: suggested replies). Then:
+**Appointment confirm or cancel with buttons.** Send a template for all channels with two answers (values `appt_yes`, `appt_cancel`). Then:
 
 ```js
 strapi.eventHub.on('messagegate.message.received', async ({ inboundId, buttonPayload, replyTo }) => {
-  if (!buttonPayload?.startsWith('appt_')) return; // a tapped button always names its message
-  const appointment = await findAppointmentByMessage(replyTo); // replyTo = the message with the buttons
+  if (!buttonPayload?.startsWith('appt_') || !replyTo) return; // a tap, or "1" by SMS
+  // The reference you passed as metadata when sending; it stays the same on every channel.
+  const { metadata } = await strapi.plugin('magic-messagegate').service('messages').get(replyTo);
+  const appointment = await findAppointment(metadata.appointmentId);
   await (buttonPayload === 'appt_yes' ? confirm(appointment) : cancel(appointment));
   await strapi.plugin('magic-messagegate').service('inbound').markProcessed(inboundId);
 });
@@ -381,32 +428,32 @@ Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allo
 
 `config/plugins.js` holds the infrastructure settings. Business settings are edited in **MessageGate → Settings** and stored in the database.
 
-| Option                                    | Default                   | Description                                                           |
-| ----------------------------------------- | ------------------------- | --------------------------------------------------------------------- |
-| `encryptionKey`                           | env fallback (see above)  | Key for secrets and phone numbers at rest                             |
-| `publicUrl`                               | `server.url`              | Public base URL used to build webhook URLs                            |
-| `defaultCountry`                          | `DE`                      | Country for numbers written without `+`                               |
-| `defaultNotAfterHours`                    | `24`                      | Deadline for messages without `notAfter`                              |
-| `worker.enabled`                          | `true`                    | Set `false` on a process that should not send (for example web-only)  |
-| `worker.intervalMs`                       | `5000`                    | How often each process looks for due messages                         |
-| `worker.batchSize` / `worker.concurrency` | `10` / `2`                | Messages per claim / sent in parallel per process                     |
-| `worker.leaseMs`                          | `120000`                  | How long a claimed message stays reserved                             |
-| `retry.delaysMs`                          | `[60000, 300000, 900000]` | Waits before retries 1 to 3                                           |
-| `retry.jitter`                            | `0.2`                     | Random spread of the waits (±20 %)                                    |
-| `contentApi.allowUsersPermissions`        | `false`                   | Let users-permissions logins call the Content API                     |
-| `rateLimits.sendPerMinute`                | `120`                     | Content API sends per API token, shared by all processes              |
-| `rateLimits.lookupPerMinute`              | `30`                      | Content API lookups per caller                                        |
-| `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests per account (signature-valid Meta POSTs not counted) |
-| `rateLimits.adminWritePerMinute`          | `60`                      | Admin write actions per admin user                                    |
-| `rateLimits.inboundPerMinute`             | `300`                     | Content API reads of inbound messages and files per token             |
-| `rateLimits.downloadPerMinute`            | `60`                      | Signed file downloads per IP                                          |
-| `providers.mode`                          | `live`                    | `sandbox`: in-process fake providers for tests (see below)            |
-| `outgoingWebhooks.allowPrivateHosts`      | `false`                   | Development only: allow a local outgoing webhook receiver             |
-| `providers.meta.graphVersion`             | `v26.0`                   | Pin a Graph API version, for example `v25.0`                          |
-| `providers.meta.embeddedSignup`           | none                      | `appId`, `configId`, `appSecret`, `verifyToken` for Connect with Meta |
-| `providers.<name>.timeoutMs`              | built in                  | Request timeout per provider (100 to 60000)                           |
+| Option                                    | Default                   | Description                                                                     |
+| ----------------------------------------- | ------------------------- | ------------------------------------------------------------------------------- |
+| `encryptionKey`                           | env fallback (see above)  | Key for secrets and phone numbers at rest                                       |
+| `publicUrl`                               | `server.url`              | Public base URL used to build webhook URLs                                      |
+| `defaultCountry`                          | `DE`                      | Country for numbers written without `+`                                         |
+| `defaultNotAfterHours`                    | `24`                      | Deadline for messages without `notAfter`                                        |
+| `worker.enabled`                          | `true`                    | Set `false` on a process that should not send (for example web-only)            |
+| `worker.intervalMs`                       | `5000`                    | How often each process looks for due messages; it then works until none is left |
+| `worker.batchSize` / `worker.concurrency` | `25` / `10`               | Messages per claim / sent in parallel per process                               |
+| `worker.leaseMs`                          | `120000`                  | How long a claimed message stays reserved                                       |
+| `retry.delaysMs`                          | `[60000, 300000, 900000]` | Waits before retries 1 to 3                                                     |
+| `retry.jitter`                            | `0.2`                     | Random spread of the waits (±20 %)                                              |
+| `contentApi.allowUsersPermissions`        | `false`                   | Let users-permissions logins call the Content API                               |
+| `rateLimits.sendPerMinute`                | `600`                     | Content API sends per API token, shared by all processes                        |
+| `rateLimits.lookupPerMinute`              | `30`                      | Content API lookups per caller                                                  |
+| `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests without a valid signature, per account                         |
+| `rateLimits.adminWritePerMinute`          | `60`                      | Admin write actions per admin user                                              |
+| `rateLimits.inboundPerMinute`             | `300`                     | Content API reads of inbound messages and files per token                       |
+| `rateLimits.downloadPerMinute`            | `60`                      | Signed file downloads per IP                                                    |
+| `providers.mode`                          | `live`                    | `sandbox`: in-process fake providers for tests (see below)                      |
+| `outgoingWebhooks.allowPrivateHosts`      | `false`                   | Development only: allow a local outgoing webhook receiver                       |
+| `providers.meta.graphVersion`             | `v26.0`                   | Pin a Graph API version, for example `v25.0`                                    |
+| `providers.meta.embeddedSignup`           | none                      | `appId`, `configId`, `appSecret`, `verifyToken` for Connect with Meta           |
+| `providers.<name>.timeoutMs`              | built in                  | Request timeout per provider (100 to 60000)                                     |
 
-**Settings page** (defaults in brackets): default country (DE), consent required (on), opt-out keywords, default channel chain (WhatsApp → RCS → SMS; installs from 1.0 keep their saved chain), up to 50 routing rules by template, tag or country, e-mail fallback through Magic Mail (off), paid lookups: Twilio line type and seven.io HLR (off, 30-day cache, 500 per month), stop sends to unassigned numbers (off), inbox retention (90 days), time to match replies without a quote (72 hours), inbound files (media library, 25 MB), SMS download links (72 hours), outgoing webhook (off), retention (messages 90 days, webhook receipts 7 days), keep sent texts (on).
+**Settings page** (defaults in brackets): default country (DE), consent required (on), opt-out keywords, channel order (RCS → WhatsApp → Telegram → SMS; a saved order stays as it is, SMS has to be last), next channel without a delivery report (off), up to 50 routing rules by template, tag or country, e-mail fallback through Magic Mail (off), paid lookups: Twilio line type and seven.io HLR (off, 30-day cache, 500 per month), stop sends to unassigned numbers (off), inbox retention (90 days), time to match replies without a quote (72 hours), inbound files (media library, 25 MB), SMS download links (72 hours), outgoing webhook (off), retention (messages 90 days, webhook receipts 7 days), keep sent texts (on).
 
 ### Sandbox for tests and CI
 
@@ -416,7 +463,7 @@ const { sandboxConfig } = require('strapi-plugin-magic-messagegate/testing');
 module.exports = { 'magic-messagegate': { enabled: true, config: sandboxConfig() } };
 ```
 
-In sandbox mode no message leaves the server. Test numbers decide the outcome: `+4915550000002` is read, `+4915550000003` is not on WhatsApp (falls back), `+4915550000004` can't receive RCS, `+4915550000005` stays undelivered, `+4915550000007` ends uncertain, `+4915550000008` is an unassigned number, `+4915550000009` is held by Meta (template pacing); every other number is delivered. `sandbox.simulateInbound({ to, text, buttonPayload, media: { mime, size } })` (or `POST /api/magic-messagegate/sandbox/inbound`) feeds replies and files into your automations, and `drain(strapi)` runs the workers right away. The full table is in [AGENTS.md](https://github.com/Schero94/Magic-MessageGate/blob/main/AGENTS.md#sandbox-tests-and-ci).
+In sandbox mode no message leaves the server. Test numbers decide the outcome: `+4915550000002` is read, `+4915550000003` is not on WhatsApp (falls back), `+4915550000004` can't receive RCS, `+4915550000005` stays undelivered, `+4915550000007` ends uncertain, `+4915550000008` is an unassigned number, `+4915550000009` is held by Meta (template pacing), `+4915550000010` never gets a delivery report; every other number is delivered. `sandbox.simulateInbound({ to, text, buttonPayload, media: { mime, size } })` (or `POST /api/magic-messagegate/sandbox/inbound`) feeds replies and files into your automations (an SMS with the text `2` counts as the second answer of the last question), and `drain(strapi)` runs the workers right away. The full table is in [AGENTS.md](https://github.com/Schero94/Magic-MessageGate/blob/main/AGENTS.md#sandbox-tests-and-ci).
 
 ## Permissions
 
@@ -475,6 +522,17 @@ MessageGate keeps its state in the database, so any number of Strapi processes c
 
 The test: 8 processes on one PostgreSQL database behind a round-robin balancer sent 500 messages with 0 duplicates. Status webhooks sent in random order to random processes all ended as `read`, and a STOP received by one process blocked the next send on another ([record](https://github.com/Schero94/Magic-MessageGate/blob/main/docs/acceptance/2026-11-11-cluster.md)).
 
+The load test: 200 contacts get one message at the same moment. A quarter of them ends on each channel, so the cascade makes 450 provider requests. Then all 200 answer at once, and every webhook arrives twice. Nothing was lost, nothing was sent twice, and every answer was linked to its message and number. The providers were local fakes that need 100 ms per request; the times come from one laptop with default settings.
+
+| Database   | Processes | All 200 reached | All 200 answers stored |
+| ---------- | --------- | --------------- | ---------------------- |
+| SQLite     | 1         | 17.3 s          | 0.7 s                  |
+| SQLite     | 4         | 13.0 s          | 0.8 s                  |
+| PostgreSQL | 1         | 13.9 s          | 0.4 s                  |
+| PostgreSQL | 4         | 9.5 s           | 0.5 s                  |
+
+With `worker.intervalMs: 250` it takes 5 to 13 seconds. Real providers add their own limits: Telegram allows about 30 messages per second per bot, and Twilio and Meta set limits per sender.
+
 Strapi creates and changes database tables at startup. For the first deploy, and for updates that change tables, start **one** replica first, then scale up.
 
 ## Costs
@@ -484,7 +542,13 @@ MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp
 ## FAQ
 
 **Can MessageGate check whether a number has WhatsApp or RCS before sending?**
-No. Neither Meta's Cloud API nor Twilio offers a lookup for it. MessageGate learns it from the first send and falls back to the next channel. For RCS, Twilio checks the device itself when it sends, but only with its own SMS fallback on (MessageGate's "Let Twilio fall back to SMS"); MessageGate sends `rcs:` numbers, which turns that fallback off, so its own chain decides. Error 63036 can be temporary (phone off or offline), so a learned "not RCS capable" expires. Unofficial WhatsApp checks are not used.
+No. Neither Meta's Cloud API nor Twilio offers a lookup for it. MessageGate learns it from the first send and moves on to the next channel. For RCS, Twilio checks the device itself when it sends, but only with its own SMS fallback on (MessageGate's "Let Twilio fall back to SMS"); MessageGate sends `rcs:` numbers, which turns that fallback off, so its own chain decides. Error 63036 can be temporary (phone off or offline), so a learned "not RCS capable" expires. Unofficial WhatsApp checks are not used.
+
+**Why does SMS always come last?**
+An SMS reaches almost every phone, so a channel after it would hardly ever be used. It also has the fewest features: no buttons, no files, and every part costs money. If your saved order has SMS earlier, it keeps working; Settings offers to move it to the end.
+
+**Can a Telegram bot write to a phone number?**
+No. A bot can only write to people who started it ([Bot FAQ](https://core.telegram.org/bots/faq)). Contacts link their chat once through a link from MessageGate; everyone else is skipped on Telegram.
 
 **Does MessageGate send e-mail?**
 No. E-mail is an opt-in last step of the chain that hands the message to Magic Mail; it is off by default.

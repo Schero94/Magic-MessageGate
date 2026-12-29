@@ -47,6 +47,11 @@ const KNOWN_SPEC_DEFECTS = [
   // "coupon_code" parameter:
   // https://developers.facebook.com/docs/whatsapp/business-management-api/message-templates/copy-code-button-templates
   /\.sub_type: "copy_code" is not one of/,
+  // InteractiveObject.type has no "cta_url", although Meta documents a message
+  // with one link button (type "cta_url", action { name, parameters }):
+  // https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/interactive-cta-url-messages
+  /\.interactive\.type: "cta_url" is not one of/,
+  /\.interactive\.action: matches none of 6 alternatives \(closest: \$\.interactive\.action: missing required "buttons"\)$/,
 ];
 
 /**
@@ -95,6 +100,30 @@ test('meta contract: every message body MessageGate sends is a valid Message', a
         { id: 'no', title: 'Nein' },
       ],
     },
+    buttonsWithImage: {
+      kind: 'buttons',
+      header: { mediaType: 'image', link: 'https://cms.example.test/f/a.jpg' },
+      text: 'Kommst du?',
+      footer: 'Autohaus Muster',
+      buttons: [{ id: 'yes', title: 'Ja' }],
+    },
+    list: {
+      kind: 'list',
+      header: { text: 'Termin' },
+      text: 'Wann passt es?',
+      footer: 'Autohaus Muster',
+      label: 'Auswählen',
+      buttons: ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag'].map((title, i) => ({
+        id: `day_${i}`,
+        title,
+        ...(i ? {} : { description: '9 bis 12 Uhr' }),
+      })),
+    },
+    link: {
+      kind: 'cta',
+      text: 'Bestellung A-1 ist unterwegs.',
+      link: { title: 'Verfolgen', url: 'https://shop.example.test/track/A-1' },
+    },
   };
   const schema = requestSchema(spec, 'post', MESSAGES, 'application/json');
   for (const [name, payload] of Object.entries(payloads)) {
@@ -107,6 +136,13 @@ test('meta contract: every message body MessageGate sends is a valid Message', a
     assert.equal(req.url.pathname, `/${meta.DEFAULT_VERSION}/${config.phoneNumberId}/messages`);
     assert.equal(req.headers.authorization, `Bearer ${config.accessToken}`);
     ok(validate(spec, schema, req.json), `${name} body`);
+    // The spec has no schema for this action, so it is compared with the
+    // documented shape (see KNOWN_SPEC_DEFECTS).
+    if (name === 'link')
+      assert.deepEqual(req.json.interactive.action, {
+        name: 'cta_url',
+        parameters: { display_text: 'Verfolgen', url: 'https://shop.example.test/track/A-1' },
+      });
     assert.equal(res.outcome, 'accepted', name);
     assert.match(res.providerMessageId, /^wamid\./);
   }
@@ -285,6 +321,49 @@ test('meta contract: template list and submit follow the documented shapes', asy
   ok(validate(spec, requestSchema(spec, 'post', TEMPLATES, 'application/json'), io.requests[0].json), 'submit body');
 });
 
+test('meta contract: a message for all channels becomes a template Meta documents', async () => {
+  const io = capture();
+  const core = await makeCore({ fetchImpl: io.fetchImpl });
+  const account = await addAccount(core, 'meta');
+  const saved = await core.compositions.create({
+    key: 'order_shipped',
+    language: 'de',
+    name: 'Bestellung',
+    channels: ['whatsapp'],
+    message: {
+      title: 'Bestellung {{order}}',
+      text: 'Hallo {{name}}, *{{order}}* ist unterwegs.',
+      footer: 'Autohaus Muster',
+      answers: {
+        kind: 'buttons',
+        options: [
+          { title: 'Danke', payload: 'thanks' },
+          { title: 'Problem melden', payload: 'problem' },
+        ],
+      },
+      actions: [
+        { type: 'link', title: 'Verfolgen', url: 'https://shop.example.test/track/{{order}}' },
+        { type: 'phone', title: 'Anrufen', phone: '+4930123456' },
+        { type: 'copy', title: 'Code kopieren', value: '{{code}}' },
+      ],
+    },
+    variables: [
+      { name: 'name', example: 'Ana' },
+      { name: 'order', example: 'A-1' },
+      { name: 'code', example: 'X7K2' },
+    ],
+  });
+  io.answer(200, { id: '1473688840035974', status: 'PENDING', category: 'UTILITY' });
+  await core.templates.submitToMeta(saved.templates.whatsapp.id, account.id);
+  const submitted = io.requests.at(-1).json;
+  ok(validate(spec, requestSchema(spec, 'post', TEMPLATES, 'application/json'), submitted), 'submit body');
+  const { buttons } = submitted.components.find((c) => c.type === 'BUTTONS');
+  const kinds = buttons.map((b) => b.type);
+  assert.deepEqual(kinds.slice().sort(), ['COPY_CODE', 'PHONE_NUMBER', 'QUICK_REPLY', 'QUICK_REPLY', 'URL']);
+  // Meta refuses quick replies that are not next to each other.
+  assert.equal(kinds.lastIndexOf('QUICK_REPLY') - kinds.indexOf('QUICK_REPLY'), 1);
+});
+
 test('meta contract: media download follows the documented two-step flow', async () => {
   const [example] = Object.values(responseExamples(spec, 'get', MEDIA, '200'));
   ok(validate(spec, responseSchema(spec, 'get', MEDIA, '200'), example), 'media example');
@@ -385,6 +464,24 @@ test('meta contract: spec-valid webhooks are verified and processed', async () =
     {
       messaging_product: 'whatsapp',
       metadata,
+      contacts: [{ profile: { name: 'Synthetic' }, wa_id: '4915123456789' }],
+      messages: [
+        {
+          from: '4915123456789',
+          id: 'wamid.IN3',
+          timestamp: '1800000001',
+          type: 'interactive',
+          context: { from: '15550000000', id: 'wamid.OUT0' },
+          interactive: {
+            type: 'list_reply',
+            list_reply: { id: 'day_0', title: 'Montag', description: '9 bis 12 Uhr' },
+          },
+        },
+      ],
+    },
+    {
+      messaging_product: 'whatsapp',
+      metadata,
       statuses: [{ id: 'wamid.OUT1', status: 'delivered', timestamp: '1800000002', recipient_id: '4915123456789' }],
     },
   ];
@@ -403,7 +500,12 @@ test('meta contract: spec-valid webhooks are verified and processed', async () =
     assert.equal((await core.webhooks.meta(row, { headers, rawBody: tampered, body })).status, 401);
   }
   const inbound = await core.inbound.list({});
-  assert.equal(inbound.results.length, 2, 'text and button reply stored');
+  assert.equal(inbound.results.length, 3, 'text, button reply and list reply stored');
+  assert.deepEqual(
+    inbound.results.map((m) => m.buttonPayload).sort(),
+    ['day_0', 'yes', null].sort(),
+    'a list choice arrives like a tapped button'
+  );
 });
 
 test('meta contract: system messages MessageGate applies validate against SystemMessage', async () => {

@@ -50,6 +50,12 @@ module.exports = {
       admin('POST', '/templates/:id/preview', 'previewTemplate', 'templates.read'),
       admin('POST', '/templates/:id/submit', 'submitTemplate', 'templates.submit'),
 
+      admin('GET', '/compositions', 'listCompositions', 'templates.read'),
+      admin('GET', '/compositions/:id', 'getComposition', 'templates.read'),
+      admin('POST', '/compositions', 'createComposition', 'templates.manage'),
+      admin('PUT', '/compositions/:id', 'updateComposition', 'templates.manage'),
+      admin('DELETE', '/compositions/:id', 'deleteComposition', 'templates.manage'),
+
       admin('GET', '/messages', 'listMessages', 'messages.read'),
       admin('GET', '/messages/export', 'exportMessages', 'messages.read', 'contacts.export'),
       admin('GET', '/messages/:id', 'getMessage', 'messages.read'),

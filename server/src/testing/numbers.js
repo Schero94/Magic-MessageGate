@@ -25,6 +25,8 @@ const SANDBOX_NUMBERS = Object.freeze({
   inactive: '+4915550000008',
   /** WhatsApp: Meta holds the template message for a quality check (status `held`, no webhook follows); other channels deliver. */
   held: '+4915550000009',
+  /** Accepted on every channel, but no delivery report ever comes (time limit before the next channel). */
+  noReceipt: '+4915550000010',
 });
 
 /**

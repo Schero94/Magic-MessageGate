@@ -12,11 +12,11 @@ const { resetKeyCache } = require('../../server/src/utils/crypto');
 
 /**
  * @param {object} [pluginConfig]
+ * @param {import('knex').Knex} [knex] - Database, a new SQLite file by default.
  * @returns {Promise<object>}
  */
-async function fakeStrapi(pluginConfig = {}) {
+async function fakeStrapi(pluginConfig = {}, knex = sqliteKnex()) {
   resetKeyCache();
-  const knex = sqliteKnex();
   await ensureSchema(knex);
   const logs = [];
   const emitted = [];

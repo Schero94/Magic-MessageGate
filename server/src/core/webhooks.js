@@ -20,7 +20,7 @@ const META_STATUS = { sent: 'sent', delivered: 'delivered', read: 'read', played
 
 /**
  * @param {import('./context').CoreContext} ctx
- * @param {{settings: object, accounts: object, templates: object, contacts: object, outbox: object, inbound: object}} deps
+ * @param {{settings: object, accounts: object, templates: object, contacts: object, outbox: object, inbound: object, answers: object}} deps
  */
 function createWebhooks(ctx, deps) {
   /**
@@ -63,8 +63,13 @@ function createWebhooks(ctx, deps) {
    * @returns {Promise<object|null>} stored row or null (duplicate)
    */
   async function receive(input) {
-    const row = await deps.inbound.record(input);
+    // An SMS has no buttons: "1" is the numbered answer of the last question.
+    // Opt-out words always win over an answer with the same name.
+    const typed = input.channel === 'sms' && input.kind === 'text' && input.contact && !(await isOptOut(input.text));
+    const answer = typed ? await deps.answers.fromText(input.contact, input.text, input.at) : null;
+    const row = await deps.inbound.record({ ...input, ...answer });
     if (!row || !input.contact) return row;
+    await deps.outbox.answered(row.reply_to_message_id);
     await deps.contacts.touch(input.contact.id, 'inbound', input.at, input.channel, input.account?.id ?? null);
     if (input.text && (await isOptOut(input.text))) {
       await deps.contacts.setConsent(input.contact.id, input.channel, 'revoked', 'keyword');
@@ -195,6 +200,27 @@ function createWebhooks(ctx, deps) {
     return null;
   }
 
+  /**
+   * Stores a poll vote as the answer to the message the poll was sent with.
+   *
+   * @param {object} account
+   * @param {object} vote - PollAnswer
+   * @returns {Promise<void>}
+   */
+  async function telegramVote(account, vote) {
+    const answer = await deps.answers.fromPoll(account, vote);
+    if (!answer) return;
+    await receive({
+      provider: 'telegram',
+      providerMessageId: answer.key,
+      channel: 'telegram',
+      contact: answer.contact,
+      account,
+      at: ctx.now(),
+      ...answer.input,
+    });
+  }
+
   const api = {
     /**
      * Meta GET verification (hub.challenge).
@@ -316,6 +342,10 @@ function createWebhooks(ctx, deps) {
       if (!Number.isInteger(body?.update_id)) return { status: 200 };
       if (body.callback_query) {
         await telegramCallback(account, config, body.callback_query);
+        return { status: 200 };
+      }
+      if (body.poll_answer) {
+        await telegramVote(account, body.poll_answer);
         return { status: 200 };
       }
       const message = body?.message;
@@ -486,6 +516,16 @@ function createWebhooks(ctx, deps) {
   }
 
   /**
+   * @param {object} query - CallbackQuery; its message carries the keyboard.
+   * @returns {string|undefined} Label of the pressed button.
+   */
+  function pressedTitle(query) {
+    const rows = query.message?.reply_markup?.inline_keyboard;
+    const button = Array.isArray(rows) ? rows.flat().find((b) => b?.callback_data === query.data) : null;
+    return typeof button?.text === 'string' ? button.text.slice(0, 100) : undefined;
+  }
+
+  /**
    * Inline keyboard press: answer the callback query (the client shows a
    * spinner until then) and store the button payload.
    *
@@ -507,6 +547,7 @@ function createWebhooks(ctx, deps) {
           account,
           kind: 'button',
           buttonPayload: typeof query.data === 'string' ? query.data.slice(0, 64) : null,
+          buttonTitle: pressedTitle(query),
           replyProviderId: query.message?.message_id ? `${chatId}:${query.message.message_id}` : null,
           at: ctx.now(),
         })

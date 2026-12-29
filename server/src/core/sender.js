@@ -2,7 +2,7 @@
 
 /**
  * Public send API: validation, contact resolution, consent, routing, the
- * fallback chain (for example WhatsApp → RCS → SMS, then e-mail through
+ * fallback chain (for example RCS → WhatsApp → Telegram → SMS, then e-mail through
  * Magic Mail when the owner turned that on), attachments and dry runs.
  */
 const { z } = require('zod');
@@ -11,6 +11,7 @@ const { hashValue } = require('../utils/crypto');
 const { parsePhone } = require('../utils/phone');
 const engine = require('../utils/template-engine');
 const { isSensitive, telegramText } = require('./message-content');
+const { whatsappSessionForm, TELEGRAM_CAPTION } = require('../shared/compose.mjs');
 
 /**
  * Reply buttons on a free-text message (WhatsApp interactive, Telegram
@@ -64,6 +65,9 @@ const sendSchema = z
     logText: z.boolean().default(true),
     tags: z.array(z.string().max(40)).max(10).default([]),
     accountId: z.string().max(32).optional(),
+    // Minutes without a delivery report until the next channel takes over
+    // (WhatsApp and RCS); 0 switches it off. Default: the routing setting.
+    fallbackAfterMinutes: z.number().int().min(0).max(1440).optional(),
     priority: z.enum(['high', 'normal', 'low']).default('normal'),
     metadata: z
       .record(z.string().max(60), z.union([z.string().max(500), z.number(), z.boolean(), z.null()]))
@@ -123,22 +127,74 @@ function createSender(ctx, deps) {
   const phoneOf = (contact) => contact._e164 || deps.contacts.phoneOf(contact);
 
   /**
+   * WhatsApp number through which a contact can be written to without a
+   * template: the 24-hour window is per business phone number.
+   *
+   * @param {object} contact
+   * @param {number|null} accountId - Account the caller asked for.
+   * @returns {Promise<{open: boolean, accountId: number|null}>}
+   */
+  async function openWindow(contact, accountId) {
+    const window = contact.id ? await deps.contacts.whatsappWindow(contact) : { accounts: [], legacy: false };
+    if (accountId) return { open: window.accounts.includes(accountId) || window.legacy, accountId };
+    if (!window.accounts.length) return { open: window.legacy, accountId };
+    const active = new Set((await deps.accounts.forChannel('whatsapp')).map((a) => a.id));
+    const usable = window.accounts.find((id) => active.has(id)) ?? null;
+    return { open: Boolean(usable) || window.legacy, accountId: usable };
+  }
+
+  /**
+   * File that belongs to a template (cross-channel messages). WhatsApp keeps
+   * its own in the header, and a Twilio Content card already contains it.
+   *
+   * @param {string} channel
+   * @param {object|null} template
+   * @returns {Promise<object|null>}
+   */
+  async function templateFile(channel, template) {
+    const media = template?.content.media;
+    if (!media || (channel === 'rcs' && template.content.contentSid)) return null;
+    return deps.attachments.resolve({ fileId: media.fileId });
+  }
+
+  /**
+   * Whether every bot that may send this message reports poll votes. Bots
+   * connected before 1.7 do so after the next "Test connection"; until then
+   * a poll is sent as buttons, so that no answer gets lost.
+   *
+   * @param {number|null} accountId
+   * @returns {Promise<boolean>}
+   */
+  async function pollsReported(accountId) {
+    const accounts = accountId
+      ? [await deps.accounts.getRowById(accountId)]
+      : await deps.accounts.forChannel('telegram');
+    return accounts.every((account) => account && deps.accounts.receivesPolls(account));
+  }
+
+  /**
    * Checks whether a channel can reach the contact for this request.
    *
    * @param {string} channel
    * @param {object} contact - contact row (or a virtual one in dry runs)
    * @param {object} seed - template key, language, variables, text, transactional
    * @param {object} settings
-   * @param {object|null} file - resolved attachment
-   * @returns {Promise<{ok: true, template: object|null, to: string, accountId: number|null, plan: object|null}|{ok: false, code: string}>}
+   * @param {object|null} given - resolved attachment of the request
+   * @returns {Promise<{ok: true, template: object|null, to: string, accountId: number|null, file: object|null, plan: object|null, session: string|null}|{ok: false, code: string}>}
+   *   `session`: WhatsApp form for a message inside the 24-hour window instead of the template
    */
-  async function eligible(channel, contact, seed, settings, file) {
+  async function eligible(channel, contact, seed, settings, given) {
     let template = null;
+    // A cross-channel message can go out in its native window form, which
+    // needs no approval and can show a list.
+    let sessionForm = null;
     if (seed.template) {
       const row = await deps.templates.resolve(channel, seed.template, seed.language);
       if (!row) return { ok: false, code: 'UNKNOWN_TEMPLATE' };
       template = deps.templates.toDto(row);
-      if ((channel === 'whatsapp' || channel === 'rcs') && !SENDABLE.includes(template.approvalStatus))
+      if (channel === 'whatsapp' && template.compositionId) sessionForm = whatsappSessionForm(template.content);
+      const approved = SENDABLE.includes(template.approvalStatus);
+      if ((channel === 'whatsapp' || channel === 'rcs') && !approved && !sessionForm)
         return { ok: false, code: 'TEMPLATE_NOT_APPROVED' };
     }
     let to;
@@ -175,21 +231,28 @@ function createSender(ctx, deps) {
     } else if (!(await deps.accounts.forChannel(channel)).length) {
       return { ok: false, code: 'NO_ACCOUNT' };
     }
-    if (!seed.template && channel === 'whatsapp') {
-      // The 24-hour window is per business phone number: free text goes out
-      // only through a number the contact wrote to in the last 24 hours.
-      const window = contact.id ? await deps.contacts.whatsappWindow(contact) : { accounts: [], legacy: false };
-      if (accountId) {
-        if (!window.accounts.includes(accountId) && !window.legacy) return { ok: false, code: 'WINDOW_CLOSED' };
-      } else if (window.accounts.length) {
-        const active = new Set((await deps.accounts.forChannel(channel)).map((a) => a.id));
-        accountId = window.accounts.find((id) => active.has(id)) ?? null;
-        if (!accountId && !window.legacy) return { ok: false, code: 'WINDOW_CLOSED' };
-      } else if (!window.legacy) {
-        return { ok: false, code: 'WINDOW_CLOSED' };
-      }
+    let session = null;
+    if (channel === 'whatsapp' && (!seed.template || sessionForm)) {
+      const window = await openWindow(contact, accountId);
+      if (!seed.template && !window.open) return { ok: false, code: 'WINDOW_CLOSED' };
+      const approved = !template || SENDABLE.includes(template.approvalStatus);
+      if (!window.open && !approved) return { ok: false, code: 'TEMPLATE_NOT_APPROVED' };
+      // An approved template stays the first choice, except for a list,
+      // which only exists inside the window.
+      if (window.open && sessionForm && (!approved || sessionForm === 'list')) session = sessionForm;
+      if (window.open && (!seed.template || session)) accountId = window.accountId;
     }
     let plan = null;
+    let file = given;
+    if (!file) {
+      try {
+        file = await templateFile(channel, template);
+      } catch (error) {
+        // The file was removed from the media library: try the next channel.
+        if (!error?.code) throw error;
+        return { ok: false, code: error.code };
+      }
+    }
     if (file) {
       // RCS with Twilio's own SMS fallback may turn into an MMS (5 MB).
       let mmsFallback = false;
@@ -207,21 +270,19 @@ function createSender(ctx, deps) {
       }
       if (channel === 'rcs' && template?.content.contentSid) return { ok: false, code: 'ATTACHMENT_UNSUPPORTED' };
     }
-    return { ok: true, template, to, accountId, plan };
+    return { ok: true, template, to, accountId, file, plan, session };
   }
 
   /**
    * Renders the payload for an eligible channel.
    *
    * @param {string} channel
-   * @param {object|null} template
+   * @param {object} check - Result of `eligible`.
    * @param {object} seed
-   * @param {object|null} file - resolved attachment
-   * @param {object|null} plan - attachment plan for this channel
    * @param {{settings: object, dryRun: boolean}} options
    * @returns {Promise<{payload: object, preview?: string}>}
    */
-  async function renderFor(channel, template, seed, file, plan, { settings, dryRun }) {
+  async function renderFor(channel, { template, accountId, file, plan, session }, seed, { settings, dryRun }) {
     const link = () => deps.attachments.createLink(file, settings.attachments.linkTtlHours, { dryRun });
     let rendered;
     if (template) {
@@ -234,11 +295,18 @@ function createSender(ctx, deps) {
         }
       }
       try {
-        rendered = engine.render(template, seed.variables || {}, { headerMedia });
+        rendered = engine.render(template, seed.variables || {}, {
+          headerMedia,
+          session,
+          pollAsButtons: Boolean(template.content.poll) && !(await pollsReported(accountId)),
+        });
       } catch (error) {
         throw new MessageGateError(error.code || 'INVALID_VARIABLE', undefined, error.details);
       }
-      if (channel === 'telegram') rendered.html = rendered.payload.text;
+      if (channel === 'telegram')
+        rendered.html = [rendered.payload.text, engine.escapeHtml(rendered.payload.question || '')]
+          .filter(Boolean)
+          .join('\n\n');
     } else {
       const text = engine.clean(seed.text);
       if (channel === 'whatsapp') {
@@ -280,6 +348,15 @@ function createSender(ctx, deps) {
       };
     }
     if (channel === 'rcs') return { ...rendered, payload: { ...payload, mediaUrl: file.url } };
+    if (channel === 'telegram' && payload.kind === 'poll') {
+      if (plan.mode === 'photo') return { ...rendered, payload: { ...payload, photo: file.url } };
+      const url = engine.escapeHtml(await link());
+      const text = [payload.text, url].filter(Boolean).join('\n\n');
+      if (engine.telegramVisibleLength(text) > TELEGRAM_CAPTION) {
+        throw new MessageGateError('ATTACHMENT_UNSUPPORTED', undefined, { reason: 'caption' });
+      }
+      return { ...rendered, payload: { ...payload, text } };
+    }
     if (channel === 'telegram') {
       if ((plan.mode === 'photo' || plan.mode === 'document') && engine.telegramVisibleLength(payload.text) <= 1024) {
         return {
@@ -292,9 +369,12 @@ function createSender(ctx, deps) {
       const text = engine.truncateTelegramText(payload.text, 4096 - url.length - 2);
       return { ...rendered, payload: { ...payload, text: `${text}\n\n${engine.escapeHtml(url)}` } };
     }
+    // Numbered answers stay the last thing in the message, after the link.
+    const tail = rendered.tail ? `\n\n${rendered.tail}` : '';
+    const own = tail ? payload.text.slice(0, -tail.length) : payload.text;
     const url = await link();
-    const room = 1600 - url.length - 1;
-    return { ...rendered, payload: { text: `${engine.safeSlice(payload.text, room)}\n${url}` } };
+    const room = 1600 - url.length - 1 - tail.length;
+    return { ...rendered, payload: { text: `${engine.safeSlice(own, room)}\n${url}${tail}` } };
   }
 
   /**
@@ -313,7 +393,10 @@ function createSender(ctx, deps) {
     if (!settings.retention.storeText || seed.logText === false || isSensitive(template)) return null;
     // An SMS fallback of a WhatsApp authentication template carries the code too.
     if (template && (await deps.templates.isAuthenticationKey(template.key))) return null;
-    const buttons = template ? template.content.buttons || [] : seed.buttons || [];
+    const content = template?.content;
+    // The options of a poll are its buttons; an SMS has its answers in the text.
+    const options = content?.poll ? content.answers.options : [];
+    const buttons = template ? [...options, ...(content.buttons || [])] : seed.buttons || [];
     return {
       text: channel === 'telegram' && template ? telegramText(rendered.html) : (rendered.preview ?? null),
       buttons: buttons.map((b) => b.text || b.title).filter(Boolean),
@@ -361,7 +444,22 @@ function createSender(ctx, deps) {
   }
 
   /**
-   * Tries the channels of a chain in order and queues the first reachable one.
+   * Whether an installation uses a channel for this request. A channel in
+   * the order that was never set up (no account, no such template) is no
+   * reason to name in an error or in the log.
+   *
+   * @param {{channel: string, code: string}} skipped
+   * @param {object} seed
+   * @returns {Promise<boolean>}
+   */
+  async function inUse({ channel, code }, seed) {
+    if (channel === 'email' || (seed.template && code !== 'UNKNOWN_TEMPLATE')) return true;
+    return (await deps.accounts.forChannel(channel)).length > 0;
+  }
+
+  /**
+   * Tries the channels of a chain in order and queues the first reachable
+   * one. The channels passed over are kept with the message.
    *
    * @param {object} contact
    * @param {string[]} chain
@@ -371,31 +469,38 @@ function createSender(ctx, deps) {
    */
   async function route(contact, chain, seed, options) {
     const settings = await deps.settings.get();
-    const file = seed.attachment ? await deps.attachments.resolve(seed.attachment) : null;
-    let firstCode = null;
+    const given = seed.attachment ? await deps.attachments.resolve(seed.attachment) : null;
+    const skipped = [];
+    let unusedCode = null;
+    const skip = async (channel, code) => {
+      if (await inUse({ channel, code }, seed)) skipped.push({ channel, code });
+      else unusedCode = unusedCode || code;
+    };
     for (let i = 0; i < chain.length; i += 1) {
       const channel = chain[i];
       if (channel === 'email') {
         const mail = await sendEmail(seed, settings, options.notAfter, `${options.idempotencyBase}:email`);
         if (mail.ok) return { id: null, status: 'handed-to-email', channel: 'email', duplicate: false };
-        firstCode = firstCode || mail.code;
+        await skip(channel, mail.code);
         continue;
       }
-      const check = await eligible(channel, contact, seed, settings, file);
+      const check = await eligible(channel, contact, seed, settings, given);
       if (!check.ok) {
-        firstCode = firstCode || check.code;
+        await skip(channel, check.code);
         continue;
       }
       let rendered;
       try {
-        rendered = await renderFor(channel, check.template, seed, file, check.plan, { settings, dryRun: false });
+        rendered = await renderFor(channel, check, seed, { settings, dryRun: false });
       } catch (error) {
         if (error?.code === 'ATTACHMENT_UNSUPPORTED') {
-          firstCode = firstCode || error.code;
+          await skip(channel, error.code);
           continue;
         }
         throw error;
       }
+      const answers = check.template?.content.answers;
+      const rest = chain.slice(i + 1);
       const { row, duplicate } = await deps.outbox.enqueue({
         channel,
         accountId: check.accountId,
@@ -404,24 +509,33 @@ function createSender(ctx, deps) {
         contactId: contact.id,
         to: check.to,
         payload: rendered.payload,
-        content: await logContent(channel, check.template, seed, rendered, file, settings),
-        seed: { ...seed, chain: chain.slice(i + 1) },
+        content: await logContent(channel, check.template, seed, rendered, check.file, settings),
+        answers: answers
+          ? {
+              ...(answers.multiple ? { multiple: true } : {}),
+              options: answers.options.map(({ title, payload }) => ({ title, payload })),
+            }
+          : null,
+        seed: { ...seed, chain: rest },
         notAfter: options.notAfter,
         notAfterFixed: options.notAfterFixed,
-        idempotencyHash: options.fallbackOf
-          ? hashValue(`${options.idempotencyBase}:${channel}`, 'idempotency', ctx.encryptionKey)
-          : options.idempotencyHash,
-        chain: chain.slice(i + 1),
+        idempotencyHash: options.idempotencyHash,
+        chain: rest,
+        advanceAfterMinutes: rest.length
+          ? (seed.fallbackAfterMinutes ?? settings.routing.nextChannelAfterMinutes)
+          : null,
+        skipped,
         fallbackOf: options.fallbackOf ?? null,
         source: options.source,
-        costCategory: check.template ? check.template.category : null,
+        // Inside the 24-hour window Meta bills no template category.
+        costCategory: check.template && !check.session ? check.template.category : null,
         transactional: seed.transactional,
         metadata: options.metadata,
         priority: options.priority,
       });
       return { id: row.document_id, status: row.status, channel: row.channel, duplicate };
     }
-    throw new MessageGateError(firstCode || 'NO_ROUTE');
+    throw new MessageGateError(skipped[0]?.code || unusedCode || 'NO_ROUTE');
   }
 
   /**
@@ -492,6 +606,7 @@ function createSender(ctx, deps) {
     logText: data.logText,
     email: data.email || null,
     accountId: data.accountId || null,
+    fallbackAfterMinutes: data.fallbackAfterMinutes ?? null,
     tags: data.tags,
   });
 
@@ -559,10 +674,9 @@ function createSender(ctx, deps) {
         const { data, settings, contact } = await prepare(input, { dryRun: true });
         const seed = seedOf(data, contact);
         out.chain = chainFor(data, settings, contact.country);
-        const file = seed.attachment ? await deps.attachments.resolve(seed.attachment) : null;
-        if (file) {
-          out.attachment = { source: file.source, mimeType: file.mimeType, filename: file.filename, size: file.size };
-        }
+        const given = seed.attachment ? await deps.attachments.resolve(seed.attachment) : null;
+        const describe = (f) => ({ source: f.source, mimeType: f.mimeType, filename: f.filename, size: f.size });
+        if (given) out.attachment = describe(given);
         for (const channel of out.chain) {
           if (channel === 'email') {
             const mail = await sendEmail(seed, settings, ctx.now() + 60_000, 'dry-run', true);
@@ -570,7 +684,7 @@ function createSender(ctx, deps) {
             if (mail.ok && !out.channel) out.channel = 'email';
             continue;
           }
-          const check = await eligible(channel, contact, seed, settings, file);
+          const check = await eligible(channel, contact, seed, settings, given);
           if (!check.ok) {
             out.steps.push({ channel, eligible: false, code: check.code });
             continue;
@@ -581,13 +695,14 @@ function createSender(ctx, deps) {
           }
           let rendered;
           try {
-            rendered = await renderFor(channel, check.template, seed, file, check.plan, { settings, dryRun: true });
+            rendered = await renderFor(channel, check, seed, { settings, dryRun: true });
           } catch (error) {
             if (error?.code !== 'ATTACHMENT_UNSUPPORTED') throw error;
             out.steps.push({ channel, eligible: false, code: error.code });
             continue;
           }
-          out.steps.push({ channel, eligible: true, ...(file ? { attachmentMode: check.plan.mode } : {}) });
+          out.steps.push({ channel, eligible: true, ...(check.plan ? { attachmentMode: check.plan.mode } : {}) });
+          if (check.file && !out.attachment) out.attachment = describe(check.file);
           out.channel = channel;
           out.to = mask(check.to);
           out.payload = rendered.payload;
@@ -597,7 +712,11 @@ function createSender(ctx, deps) {
             : (await deps.accounts.forChannel(channel))[0];
           out.account = account ? { id: account.document_id, provider: account.provider, name: account.name } : null;
         }
-        if (!out.channel) out.errors.push({ code: out.steps.find((s) => s.code)?.code || 'NO_ROUTE' });
+        if (!out.channel) {
+          const failed = out.steps.filter((s) => s.code);
+          const used = await Promise.all(failed.map((step) => inUse(step, seed)));
+          out.errors.push({ code: (failed.find((_, i) => used[i]) || failed[0])?.code || 'NO_ROUTE' });
+        }
         out.valid = out.errors.length === 0;
       } catch (error) {
         if (!error?.code) throw error;
@@ -611,13 +730,13 @@ function createSender(ctx, deps) {
      * opt-out and blocks, RCS capability, and runs the next step of the
      * fallback chain. Meta codes:
      * https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
-     * Only called
-     * for terminal failures, which are always "not delivered", so a
-     * fallback never duplicates.
+     * Called for terminal failures, which are always "not delivered", and
+     * with `NOT_DELIVERED_IN_TIME` when the owner's time limit has passed.
+     * One message has at most one successor, however often this runs.
      *
-     * @param {object} row - failed message row
+     * @param {object} row - message row
      * @param {string} code
-     * @returns {Promise<void>}
+     * @returns {Promise<object|null>} What took over, or null when nothing could.
      */
     async onFailure(row, code) {
       if (row.contact_id && row.channel === 'whatsapp' && code === 'META_131026') {
@@ -639,21 +758,28 @@ function createSender(ctx, deps) {
         await deps.contacts.suppress(row.contact_id, 'telegram', 'blocked_bot');
       }
       const chain = JSON.parse(row.chain || '[]');
-      if (!chain.length || !row.contact_id || Number(row.not_after) <= ctx.now()) return;
+      if (!chain.length || row.advanced_at || !row.contact_id || Number(row.not_after) <= ctx.now()) return null;
+      const successor = await deps.outbox.fallbackFor(row.id);
+      if (successor) return { id: successor.document_id, channel: successor.channel, duplicate: true };
       const sealed = deps.outbox.payloadOf(row);
-      if (!sealed?.seed) return;
+      if (!sealed?.seed) return null;
       const contact = await deps.contacts.getRowById(row.contact_id);
-      if (!contact) return;
+      if (!contact) return null;
+      const idempotencyBase = `fallback:${row.document_id}`;
       try {
         const result = await route(contact, chain, sealed.seed, {
           notAfter: Number(row.not_after),
           notAfterFixed: Boolean(row.not_after_fixed),
-          idempotencyBase: `fallback:${row.document_id}`,
+          // Without the channel, so that two processes that choose different
+          // channels for the same message still create only one successor.
+          idempotencyHash: hashValue(idempotencyBase, 'idempotency', ctx.encryptionKey),
+          idempotencyBase,
           fallbackOf: row.id,
           source: 'fallback',
           priority: Number(row.priority),
           metadata: JSON.parse(row.metadata || 'null') || undefined,
         });
+        if (result.duplicate) return result;
         ctx.emit('messagegate.message.fallback', {
           messageId: row.document_id,
           channel: result.channel,
@@ -662,8 +788,13 @@ function createSender(ctx, deps) {
           code,
           at: ctx.now(),
         });
+        return result;
       } catch (error) {
-        ctx.log.info(`[magic-messagegate] no fallback for ${row.document_id}: ${error?.code || 'NO_ROUTE'}`);
+        // A technical error (database busy) is not "no channel": the outbox
+        // tries again, because the message keeps its due time.
+        if (!(error instanceof MessageGateError)) throw error;
+        ctx.log.info(`[magic-messagegate] no fallback for ${row.document_id}: ${error.code || 'NO_ROUTE'}`);
+        return null;
       }
     },
   };

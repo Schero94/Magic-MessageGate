@@ -102,6 +102,7 @@ const TELEGRAM_METHODS = [
   'sendMessage',
   'sendPhoto',
   'sendDocument',
+  'sendPoll',
   'getFile',
   'answerCallbackQuery',
   'setWebhook',
@@ -127,6 +128,11 @@ const TELEGRAM_TYPES = [
   'LinkPreviewOptions',
   'InlineKeyboardMarkup',
   'InlineKeyboardButton',
+  'CopyTextButton',
+  'InputPollOption',
+  'Poll',
+  'PollOption',
+  'PollAnswer',
   'ResponseParameters',
 ];
 

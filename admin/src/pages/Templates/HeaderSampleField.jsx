@@ -23,13 +23,25 @@ const MAX_KB = 16 * 1024;
  *
  * @param {object} props - Props.
  * @param {'IMAGE' | 'DOCUMENT' | 'VIDEO'} props.format - Header format.
+ * @param {string} [props.name] - Field path, for focus and errors.
+ * @param {string} [props.label] - Label; by default the one for a WhatsApp header sample.
+ * @param {string} [props.hint] - Hint; by default the one for a WhatsApp header sample.
  * @param {number | undefined} props.value - File ID.
  * @param {string} [props.error] - Inline error.
  * @param {boolean} [props.disabled] - Read-only.
  * @param {(value: number | undefined) => void} props.onChange - Change handler.
  * @returns {JSX.Element} Field.
  */
-export const HeaderSampleField = ({ format, value, error, disabled, onChange }) => {
+export const HeaderSampleField = ({
+  format,
+  name = 'content.header.fileId',
+  label,
+  hint,
+  value,
+  error,
+  disabled,
+  onChange,
+}) => {
   const t = useT();
   const components = useStrapiApp('MessageGateHeaderSample', (state) => state.components, false);
   const MediaLibraryDialog = components?.['media-library'];
@@ -66,16 +78,19 @@ export const HeaderSampleField = ({ format, value, error, disabled, onChange }) 
   return (
     <Flex direction="column" alignItems="stretch" gap={2}>
       <Field.Root
-        name="content.header.fileId"
+        name={name}
         error={pickError || error}
-        hint={t(
-          'editor.header.file.hint',
-          'Used as the sample uploaded to Meta on submit and as the default header media when a message has no attachment. JPEG or PNG for images, MP4 video, PDF documents, up to 16 MB.'
-        )}
+        hint={
+          hint ||
+          t(
+            'editor.header.file.hint',
+            'Used as the sample uploaded to Meta on submit and as the default header media when a message has no attachment. JPEG or PNG for images, MP4 video, PDF documents, up to 16 MB.'
+          )
+        }
       >
-        <Field.Label>{t('editor.header.file', 'Sample file (media library file ID)')}</Field.Label>
+        <Field.Label>{label || t('editor.header.file', 'Sample file (media library file ID)')}</Field.Label>
         <NumberInput
-          name="content.header.fileId"
+          name={name}
           value={value ?? undefined}
           disabled={disabled}
           step={1}

@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const meta = require('./meta');
 const twilio = require('./twilio');
 const seven = require('./seven');
+const telegram = require('./telegram');
 const { scenarioOf } = require('../testing/numbers');
 const { syntheticFile } = require('../utils/filetype');
 
@@ -49,9 +50,10 @@ const messageId = (provider, channel) => {
  * @param {string} provider
  * @param {string} channel
  * @param {string} to
+ * @param {boolean} [poll] - A Telegram poll; the result names it.
  * @returns {object} Adapter send result.
  */
-function outcome(provider, channel, to) {
+function outcome(provider, channel, to, poll = false) {
   const accepted = (simulated) => ({
     outcome: 'accepted',
     providerMessageId: messageId(provider, channel),
@@ -60,7 +62,7 @@ function outcome(provider, channel, to) {
     accountProblem: false,
     simulated,
   });
-  if (channel === 'telegram') return accepted([]);
+  if (channel === 'telegram') return { ...accepted([]), ...(poll ? { providerRef: messageId(provider, 'poll') } : {}) };
   const scenario = scenarioOf(to);
   if (scenario === 'rejected') {
     return {
@@ -80,6 +82,7 @@ function outcome(provider, channel, to) {
       accountProblem: false,
     };
   }
+  if (scenario === 'noReceipt') return accepted([]);
   if (scenario === 'held' && channel === 'whatsapp') {
     // Template pacing (issue #18): accepted but held; the status webhook never comes in the sandbox.
     return { ...accepted([]), held: true, code: 'META_HELD_FOR_QUALITY_ASSESSMENT' };
@@ -111,15 +114,15 @@ function forProvider(provider) {
     TEMPLATE_REFRESH_EVENTS: meta.TEMPLATE_REFRESH_EVENTS,
     STATUS: twilio.STATUS,
     DLR_STATUS: seven.DLR_STATUS,
-    async send({ to, channel }) {
-      return outcome(provider, channel || CHANNEL[provider], String(to));
+    async send({ to, channel, payload }) {
+      return outcome(provider, channel || CHANNEL[provider], String(to), payload?.kind === 'poll');
     },
     async testConnection() {
       const info = provider === 'telegram' ? { username: 'sandbox_bot' } : provider === 'seven' ? { balance: 0 } : {};
       return { ok: true, code: null, info: { ...info, sandbox: true } };
     },
     async setWebhook() {
-      return { ok: true, code: null };
+      return { ok: true, code: null, updates: telegram.UPDATES };
     },
     async listHooks({ config }) {
       return { ok: true, code: null, hooks: hooksOf(config).map((h) => ({ ...h })) };

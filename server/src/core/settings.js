@@ -17,6 +17,11 @@ const { DEFAULT_INBOUND_TYPES } = require('../utils/filetype');
 const HOOK_EVENTS = ['message.received', 'message.status', 'media.ready', 'media.failed'];
 
 const CHANNELS = ['whatsapp', 'rcs', 'telegram', 'sms', 'email'];
+/** Only e-mail may follow an SMS: an SMS reaches every phone and costs money. */
+const smsLast = (chain) => {
+  const at = chain.indexOf('sms');
+  return at < 0 || chain.slice(at + 1).every((channel) => channel === 'email');
+};
 const channelList = z
   .array(z.enum(CHANNELS))
   .min(1)
@@ -37,6 +42,10 @@ const settingsSchema = z
     routing: z
       .object({
         defaultChain: channelList,
+        // Minutes without a delivery report until the next channel takes
+        // over; 0: only a failure does. WhatsApp may still deliver later, so
+        // the contact can get the message twice.
+        nextChannelAfterMinutes: z.number().int().min(0).max(1440),
         rules: z
           .array(
             z
@@ -127,7 +136,8 @@ const DEFAULTS = Object.freeze({
   defaultCountry: 'DE',
   requireConsent: true,
   optOutKeywords: ['STOP', 'STOPP', 'ABMELDEN', 'UNSUBSCRIBE'],
-  routing: { defaultChain: ['whatsapp', 'rcs', 'sms'], rules: [] },
+  // Since 1.7. Installations with saved settings keep their own order.
+  routing: { defaultChain: ['rcs', 'whatsapp', 'telegram', 'sms'], nextChannelAfterMinutes: 0, rules: [] },
   // E-mail is opt-in: MessageGate never sends e-mail itself, it only hands
   // the message to Magic Mail when this is turned on.
   fallback: { emailEnabled: false, emailTemplateReferenceId: null },
@@ -191,6 +201,30 @@ function createSettings(ctx) {
     return { value: parsed.success ? parsed.data : structuredClone(DEFAULTS), revision: Number(row.revision) };
   }
 
+  /**
+   * SMS comes last in every chain that is new or changed. A chain saved by an
+   * older version keeps its order until somebody edits it, so saving another
+   * setting never fails or changes how messages are sent.
+   *
+   * @param {object} routing
+   * @returns {Promise<void>}
+   * @throws {MessageGateError} CONFIG_INVALID
+   */
+  async function checkOrder(routing) {
+    const chains = [
+      { path: 'routing.defaultChain', chain: routing.defaultChain },
+      ...routing.rules.map((rule, i) => ({ path: `routing.rules.${i}.chain`, chain: rule.chain, id: rule.id })),
+    ].filter((entry) => !smsLast(entry.chain));
+    if (!chains.length) return;
+    const { value } = await read();
+    const stored = (entry) =>
+      entry.id ? value.routing.rules.find((rule) => rule.id === entry.id)?.chain : value.routing.defaultChain;
+    for (const entry of chains) {
+      if (String(stored(entry)) !== String(entry.chain))
+        throw new MessageGateError('CONFIG_INVALID', undefined, { path: entry.path, reason: 'sms-last' });
+    }
+  }
+
   return {
     DEFAULTS,
     schema: settingsSchema,
@@ -230,6 +264,7 @@ function createSettings(ctx) {
         const issue = parsed.error.issues[0];
         throw new MessageGateError('CONFIG_INVALID', undefined, { path: issue.path.join('.').slice(0, 120) });
       }
+      await checkOrder(parsed.data.routing);
       const text = JSON.stringify(parsed.data);
       const now = ctx.now();
       if (!expectedRevision) {

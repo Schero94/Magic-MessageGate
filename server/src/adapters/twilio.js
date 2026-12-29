@@ -17,7 +17,7 @@
  * - https://www.twilio.com/docs/rcs/send-an-rcs-message : RCS goes through the
  *   same Messages API with the Messaging Service that holds the RCS sender.
  *   With `To=rcs:+…` Twilio does not fall back to SMS by itself, so
- *   MessageGate's own chain decides (whatsapp → rcs → sms). `Body` plus
+ *   MessageGate's own chain decides (rcs → whatsapp → telegram → sms). `Body` plus
  *   `MediaUrl` becomes a rich card; `ContentSid` + `ContentVariables` sends a
  *   Content template (twilio/card with title, media and buttons).
  * - https://www.twilio.com/docs/api/errors/63036 : the number cannot be

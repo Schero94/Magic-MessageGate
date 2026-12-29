@@ -12,11 +12,12 @@ import { ConfirmDialog } from '@strapi/strapi/admin';
  * @param {object[]} props.accounts - Accounts that can take the template; the first default one is preselected.
  * @param {boolean} props.disabled - Disabled (unsaved changes).
  * @param {JSX.Element} props.icon - Trigger icon.
+ * @param {'S' | 'M'} [props.size] - Trigger size.
  * @param {{ trigger: string, title: string, body: string, confirm: string, account: string }} props.labels - Translated texts.
  * @param {(accountId: string) => Promise<void>} props.onSubmit - Runs the request; throws to keep the dialog open.
  * @returns {JSX.Element} Trigger and dialog.
  */
-export const SubmitAction = ({ accounts, disabled, icon, labels, onSubmit }) => {
+export const SubmitAction = ({ accounts, disabled, icon, size = 'M', labels, onSubmit }) => {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [accountId, setAccountId] = useState(() => (accounts.find((a) => a.isDefault) || accounts[0])?.id);
@@ -34,7 +35,7 @@ export const SubmitAction = ({ accounts, disabled, icon, labels, onSubmit }) => 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !busy && setOpen(next)}>
       <Dialog.Trigger>
-        <Button variant="secondary" startIcon={icon} disabled={disabled}>
+        <Button variant="secondary" size={size} startIcon={icon} disabled={disabled}>
           {labels.trigger}
         </Button>
       </Dialog.Trigger>

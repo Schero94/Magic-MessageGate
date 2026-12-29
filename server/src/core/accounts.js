@@ -198,6 +198,7 @@ function createAccounts(ctx) {
       secretsSet,
       webhookUrl: webhookUrl(row),
       webhookRegistration: registrationDto(row),
+      ...(row.provider === 'telegram' ? { receivesPolls: receivesPolls(row) } : {}),
       health: {
         status: row.health_status || 'unknown',
         code: row.health_code || null,
@@ -206,6 +207,19 @@ function createAccounts(ctx) {
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
+  }
+
+  /**
+   * Whether Telegram sends poll votes for this bot. Bots connected before 1.7
+   * registered only messages and button presses; "Test connection" registers
+   * the webhook again. https://core.telegram.org/bots/api#setwebhook
+   *
+   * @param {object} row - Telegram account row.
+   * @returns {boolean}
+   */
+  function receivesPolls(row) {
+    const updates = parseJson(row.webhook_state, null)?.updates;
+    return Array.isArray(updates) && updates.includes('poll_answer');
   }
 
   /**
@@ -444,6 +458,7 @@ function createAccounts(ctx) {
   }
 
   const api = {
+    receivesPolls,
     PROVIDER_CONFIG,
     toDto,
 
@@ -799,6 +814,13 @@ function createAccounts(ctx) {
           fetchImpl: ctx.fetchImpl,
         });
         result.info.webhook = hook.ok ? 'registered' : 'failed';
+        if (hook.ok) {
+          // Which updates Telegram sends us; polls are only used when votes come back.
+          await ctx
+            .knex(T.accounts)
+            .where('id', row.id)
+            .update({ webhook_state: JSON.stringify({ updates: hook.updates || [], at: ctx.now() }) });
+        }
         if (result.info.username && result.info.username !== config.botUsername) {
           await ctx
             .knex(T.accounts)

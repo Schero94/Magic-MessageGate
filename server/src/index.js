@@ -55,7 +55,7 @@ module.exports = {
     const log = (scope) => (error) =>
       strapi.log.error(`[magic-messagegate] ${scope} failed: ${error?.name || 'Error'}`);
     if (cfg.worker.enabled) {
-      list.push(every(() => core.outbox.tick().catch(log('worker')), cfg.worker.intervalMs));
+      list.push(every(() => core.outbox.run().catch(log('worker')), cfg.worker.intervalMs));
       list.push(every(() => core.outbox.maintain().catch(log('maintenance')), 30_000));
       list.push(every(() => core.inbound.mediaTick().catch(log('media')), cfg.worker.intervalMs));
       list.push(every(() => core.hooksOut.tick().catch(log('outgoing webhook')), cfg.worker.intervalMs));
@@ -80,6 +80,7 @@ module.exports = {
 
   destroy({ strapi }) {
     for (const timer of timers.get(strapi) || []) clearInterval(timer);
+    if (timers.has(strapi)) services.coreFor(strapi).outbox.stop();
     timers.delete(strapi);
   },
 

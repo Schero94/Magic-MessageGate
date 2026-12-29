@@ -45,6 +45,7 @@ const ROUTES = [
   ['meta.register', 'POST', /^\/meta\/v\d+\.\d\/(\d+)\/register$/],
   ['meta.smbSync', 'POST', /^\/meta\/v\d+\.\d\/(\d+)\/smb_app_data$/],
   ['telegram.send', 'POST', /^\/telegram\/bot[^/]+\/sendMessage$/],
+  ['telegram.sendPoll', 'POST', /^\/telegram\/bot[^/]+\/sendPoll$/],
   ['telegram.getMe', 'POST', /^\/telegram\/bot[^/]+\/getMe$/],
   ['telegram.getMe', 'GET', /^\/telegram\/bot[^/]+\/getMe$/],
   ['telegram.setWebhook', 'POST', /^\/telegram\/bot[^/]+\/setWebhook$/],
@@ -152,6 +153,18 @@ const DEFAULTS = {
     status: 200,
     json: { ok: true, result: { message_id: ++counter, chat: { id: Number(req.json?.chat_id) }, date: 1 } },
   }),
+  'telegram.sendPoll': (req) => ({
+    status: 200,
+    json: {
+      ok: true,
+      result: {
+        message_id: ++counter,
+        chat: { id: Number(req.json?.chat_id), type: 'private' },
+        date: 1,
+        poll: { id: `59000000000${counter}`, question: req.json?.question },
+      },
+    },
+  }),
   'telegram.getMe': () => ({
     status: 200,
     json: { ok: true, result: { id: 1, is_bot: true, username: 'synthetic_test_bot' } },
@@ -211,6 +224,7 @@ const DEFAULTS = {
  */
 async function startFakeProviders() {
   const queues = new Map();
+  const handlers = new Map();
   const requests = [];
   const hanging = [];
   const state = { delayMs: 0, hooks: [], hookSeq: 0 };
@@ -249,7 +263,8 @@ async function startFakeProviders() {
         return;
       }
       const queued = queues.get(route);
-      const answer = queued && queued.length ? queued.shift() : DEFAULTS[route](record);
+      const answer =
+        queued && queued.length ? queued.shift() : handlers.get(route)?.(record) || DEFAULTS[route](record);
       if (answer.hang) {
         hanging.push(res);
         return;
@@ -282,6 +297,11 @@ async function startFakeProviders() {
     sockets.add(s);
     s.on('close', () => sockets.delete(s));
   });
+  // Node closes an idle connection after 5 s. A sender on a slow computer may
+  // reuse it at that very moment and gets ECONNRESET, which is an unknown
+  // outcome: the message rightly ends as `uncertain` and is not sent again.
+  // Tests that want this answer with `destroy`; it must not happen by chance.
+  server.keepAliveTimeout = 120_000;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
   return {
@@ -303,6 +323,10 @@ async function startFakeProviders() {
       if (!queues.has(route)) queues.set(route, []);
       queues.get(route).push(answer);
     },
+    /** @param {string} route @param {(request: object) => object|undefined} fn - Answer that depends on the request. */
+    handle(route, fn) {
+      handlers.set(route, fn);
+    },
     /** @param {number} ms - Latency for every default answer. */
     setDelay(ms) {
       state.delayMs = ms;
@@ -315,6 +339,7 @@ async function startFakeProviders() {
     of: (route) => requests.filter((r) => r.route === route),
     reset() {
       queues.clear();
+      handlers.clear();
       requests.length = 0;
       state.delayMs = 0;
       state.hooks.length = 0;

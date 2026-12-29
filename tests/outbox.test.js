@@ -320,3 +320,26 @@ test('list filters and paginates', async () => {
   assert.equal(page.results.length, 2);
   assert.deepEqual(page.pagination, { page: 1, pageSize: 2, total: 3, pageCount: 2 });
 });
+
+test('the lease starts anew when a message is sent, so a slow batch does not turn it uncertain', async () => {
+  const core = await scenario(fake, { config: { worker: { leaseMs: 60_000 } } });
+  await send(core);
+  const [row] = await core.outbox.claim(1);
+  core.advance(59_000); // the messages before it in the batch took this long
+  let during;
+  fake.handle('meta.send', () => {
+    during = core.outbox.getRow(row.document_id);
+  });
+  assert.equal(await core.outbox.dispatch(row), 'sent');
+  assert.equal(Number((await during).lease_until), core.clock.t + 60_000);
+});
+
+test('hits that arrive together each get their own count, so no slot of a rate limit is lost', async () => {
+  const { hit } = require('../server/src/store/coordination');
+  const core = await scenario(fake);
+  const counts = await Promise.all(Array.from({ length: 12 }, () => hit(core.knex, 'rate:test', 60_000)));
+  assert.deepEqual(
+    counts.sort((a, b) => a - b),
+    Array.from({ length: 12 }, (_, i) => i + 1)
+  );
+});

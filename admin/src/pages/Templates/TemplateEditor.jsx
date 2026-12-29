@@ -5,6 +5,7 @@ import {
   Field,
   Flex,
   Grid,
+  LinkButton,
   SingleSelect,
   SingleSelectOption,
   Textarea,
@@ -14,7 +15,7 @@ import {
 import { Check, Cloud, Message, PaperPlane } from '@strapi/icons';
 import { BackButton, Layouts, Page, useNotification } from '@strapi/strapi/admin';
 import { useIntl } from 'react-intl';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import { CopyField } from '../../components/ui/CopyField';
 import { Notice } from '../../components/ui/Notice';
@@ -57,6 +58,7 @@ import { RcsButtons, TelegramButtons, WhatsAppButtons } from './ButtonFields';
 import { CodeCard } from './CodeCard';
 import { HeaderSampleField } from './HeaderSampleField';
 import { InsertVariable } from './InsertVariable';
+import { AllChannelsEditorPage } from './AllChannelsEditor';
 import { StarterPicker, starterNames } from './StarterPicker';
 import { SubmitAction } from './SubmitAction';
 import { TemplatePreview } from './TemplatePreview';
@@ -94,7 +96,7 @@ const byDefault = (a, b) => Number(b.isDefault) - Number(a.isDefault) || String(
  *
  * @returns {JSX.Element} Editor page.
  */
-export const TemplateEditorPage = () => {
+const OneChannelEditor = () => {
   const t = useT();
   const api = useApi();
   const act = useAction();
@@ -118,7 +120,6 @@ export const TemplateEditorPage = () => {
   const languageParam = STARTER_LANGUAGES.includes(params.get('language'))
     ? params.get('language')
     : starterLanguage(locale);
-  const picking = isNew && !from && starter !== 'blank' && !STARTER_KEYS.includes(starter);
 
   // The template to edit, or the one a copy or a new version starts from.
   const sourceId = isNew ? from : id;
@@ -128,7 +129,7 @@ export const TemplateEditorPage = () => {
   );
   const { data: loaded, error, reload } = useLoad(loader);
   const accountsLoader = useCallback(() => api.get('/accounts'), [api]);
-  const { data: accounts } = useLoad(accountsLoader, { enabled: rbac.accounts.read && !picking });
+  const { data: accounts } = useLoad(accountsLoader, { enabled: rbac.accounts.read });
   const sourceKey = loaded?.key;
   // `id` reloads the list after a new version was created.
   const versionsLoader = useCallback(
@@ -148,9 +149,7 @@ export const TemplateEditorPage = () => {
   // Reset the form when another template or starting point is chosen; done
   // during render as React recommends for state derived from changing input.
   // The mode is part of it: "Add version" starts from the template that is already open.
-  const source = sourceId
-    ? loaded?.id === sourceId && loaded
-    : !picking && `${starter}:${channelParam}:${languageParam}`;
+  const source = sourceId ? loaded?.id === sourceId && loaded : `${starter}:${channelParam}:${languageParam}`;
   const mode = !isNew ? 'edit' : variant ? 'variant' : 'new';
   const [seen, setSeen] = useState({});
   if (source && (source !== seen.source || mode !== seen.mode)) {
@@ -330,7 +329,6 @@ export const TemplateEditorPage = () => {
     }, 50);
   };
 
-  if (picking) return <StarterPicker channel={channelParam} language={languageParam} />;
   if (error && !loaded) {
     return (
       <Layouts.Content>
@@ -459,6 +457,21 @@ export const TemplateEditorPage = () => {
               {t(
                 'editor.auth.body',
                 'Meta presets the text of authentication templates. Create and change them in WhatsApp Manager, then run "Sync templates" on the WhatsApp account. Send the code as the template variable.'
+              )}
+            </Notice>
+          ) : null}
+          {!isNew && saved?.compositionId ? (
+            <Notice
+              title={t('editor.part.title', 'Part of a template for all channels')}
+              action={
+                <LinkButton tag={NavLink} to={`${BASE}/message/${saved.compositionId}`} variant="secondary" size="S">
+                  {t('editor.part.open', 'Edit for all channels')}
+                </LinkButton>
+              }
+            >
+              {t(
+                'editor.part.body',
+                'A change to the content here turns this channel into a version of its own, which later changes for all channels no longer reach.'
               )}
             </Notice>
           ) : null}
@@ -753,7 +766,7 @@ export const TemplateEditorPage = () => {
               </Flex>
             </Grid.Item>
             <Grid.Item col={5} xs={12} s={12} direction="column" alignItems="stretch">
-              <Box position="sticky" top={4} width="100%">
+              <Box position="sticky" top={11} width="100%">
                 <SectionCard title={t('editor.preview', 'Preview')}>
                   <TemplatePreview draft={{ ...draft, variables }} />
                 </SectionCard>
@@ -780,6 +793,33 @@ export const TemplateEditorPage = () => {
       ) : null}
     </>
   );
+};
+
+/**
+ * Opens the right editor: the starter picker for a new template, the editor
+ * for all channels (`?channel=all`, the default) or the one for a single
+ * channel.
+ *
+ * @returns {JSX.Element} Page.
+ */
+export const TemplateEditorPage = () => {
+  const { id } = useParams();
+  const [params] = useSearchParams();
+  const { locale } = useIntl();
+  if (id !== 'new') return <OneChannelEditor />;
+  const channel = CHANNELS.includes(params.get('channel')) ? params.get('channel') : 'all';
+  const starter = params.get('starter');
+  const chosen = params.get('from') || params.get('copy') || starter === 'blank' || STARTER_KEYS.includes(starter);
+  if (!chosen)
+    return (
+      <StarterPicker
+        channel={channel}
+        language={STARTER_LANGUAGES.includes(params.get('language')) ? params.get('language') : starterLanguage(locale)}
+      />
+    );
+  // `?from=<id>` without a channel copies a template of one channel.
+  const single = channel !== 'all' || (params.get('from') && params.get('channel') !== 'all');
+  return single ? <OneChannelEditor /> : <AllChannelsEditorPage />;
 };
 
 export default TemplateEditorPage;

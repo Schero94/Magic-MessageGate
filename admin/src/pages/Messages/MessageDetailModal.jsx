@@ -16,6 +16,7 @@ import { useLoad } from '../../hooks/useLoad';
 import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
+import { codeMessage } from '../../utils/apiError';
 import { STATUS_VARIANT, channelLabels, eventLabels } from '../../utils/channels';
 import { contactName } from '../../utils/contacts.mjs';
 import { messageActions, progressSteps } from '../../utils/messages.mjs';
@@ -28,6 +29,7 @@ const EVENT_VARIANT = {
   'retry-scheduled': 'warning',
   'retry-requested': 'secondary',
   'marked-sent': 'primary',
+  'not-delivered': 'warning',
 };
 
 /**
@@ -274,6 +276,13 @@ export const MessageDetailModal = ({ id, onOpen, onClose, onChanged }) => {
                 </Typography>
               ) : null}
 
+              {m.nextChannelAt && !m.deliveredAt ? (
+                <Notice title={t('message.nextChannel.title', 'Waiting for the delivery report')}>
+                  {t('message.nextChannel', 'Without one, the next channel takes over:')}{' '}
+                  <RelativeTime value={m.nextChannelAt} />
+                </Notice>
+              ) : null}
+
               <SentContent m={m} />
               <Replies
                 m={m}
@@ -369,6 +378,24 @@ export const MessageDetailModal = ({ id, onOpen, onClose, onChanged }) => {
                   ))}
                 </Flex>
               </Flex>
+
+              {m.skipped?.length ? (
+                <Flex direction="column" alignItems="stretch" gap={2}>
+                  <Typography variant="delta" tag="h3">
+                    {t('message.skipped', 'Channels that were skipped')}
+                  </Typography>
+                  <Flex tag="ul" direction="column" alignItems="stretch" gap={2}>
+                    {m.skipped.map(({ channel, code }) => (
+                      <Flex tag="li" key={channel} gap={2} wrap="wrap" alignItems="baseline">
+                        <Typography fontWeight="semiBold" textColor="neutral800">
+                          {channels[channel] || channel}
+                        </Typography>
+                        <Typography textColor="neutral600">{codeMessage(t, code) || code}</Typography>
+                      </Flex>
+                    ))}
+                  </Flex>
+                </Flex>
+              ) : null}
 
               {m.fallbacks?.length ? (
                 <Flex direction="column" alignItems="stretch" gap={2}>

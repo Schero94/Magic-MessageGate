@@ -23,7 +23,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useT } from '../../hooks/useT';
 import { channelLabels } from '../../utils/channels';
 import { contactName } from '../../utils/contacts.mjs';
-import { excerpt } from '../../utils/inbox.mjs';
+import { excerpt, plainMessage } from '../../utils/inbox.mjs';
 
 /** Statuses after which a reply can be expected. */
 const REACHED = ['sent', 'delivered', 'read'];
@@ -36,7 +36,7 @@ const REACHED = ['sent', 'delivered', 'read'];
  */
 const Summary = ({ m }) => {
   const t = useT();
-  const text = excerpt(m.content?.text, 90);
+  const text = excerpt(m.content && plainMessage({ ...m.content, channel: m.channel }), 90);
   const source = m.templateKey || t('messages.freeText', 'Free text');
   const meta = [channelLabels(t)[m.channel] || m.channel];
   if (text) meta.push(source);

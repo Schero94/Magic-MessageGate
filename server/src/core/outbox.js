@@ -20,6 +20,16 @@
  *   decides the winner (SQLite serialises writers).
  * Every later state change is fenced by the lease token, so a process that
  * lost its lease can never overwrite the result of another one.
+ *
+ * Next channel: `advance_at` says when the next channel of the chain is due.
+ * - A failed message sets it a little ahead and moves on at once; when the
+ *   process dies in between, `advance()` of any process picks the row up.
+ * - An accepted message sets it when the owner chose a time limit and the
+ *   channel reports deliveries. A delivery, a read or an answer clears it.
+ * - `uncertain` never sets it: nobody knows whether that message arrived, so
+ *   another channel could deliver it twice.
+ * The next message has an idempotency key made of this message and its
+ * channel, so running a step twice still sends once.
  */
 const crypto = require('crypto');
 const { T } = require('../store/schema');
@@ -30,7 +40,14 @@ const { newId, parseJson } = require('./context');
 const { sealContent } = require('./message-content');
 
 const PAYLOAD = 'message-payload';
+const ANSWERS = 'message-answers';
 const TERMINAL = new Set(['delivered', 'read', 'failed', 'expired', 'discarded']);
+/** Channels that report a delivery. Telegram and most SMS routes end the chain. */
+const REPORTS_DELIVERY = new Set(['whatsapp', 'rcs']);
+/** How long a process may take to queue the next channel before another one does it. */
+const ADVANCE_LEASE_MS = 30_000;
+/** Early delivery reports are applied within seconds; the rest belongs to other systems. */
+const EARLY_KEEP_MS = 3_600_000;
 const RANK = { queued: 0, uncertain: 1, held: 2, sent: 3, delivered: 4, read: 5 };
 /** Default per-account send rate when the account sets none (Telegram: ~30 messages per second per bot). */
 const DEFAULT_PER_SECOND = Object.freeze({ telegram: 30 });
@@ -42,8 +59,9 @@ const TELEGRAM_PER_CHAT_PER_SECOND = 1;
  * @param {{accounts: object, contacts: object}} deps
  */
 function createOutbox(ctx, deps) {
-  /** Called with the failed row when a terminal failure may trigger a fallback. */
-  let onFailure = async () => {};
+  /** Called with the row that needs its next channel; resolves to the result, or null when there is none. */
+  let onFailure = async () => null;
+  let stopped = false;
 
   const token = () => crypto.randomBytes(16).toString('hex');
 
@@ -95,6 +113,10 @@ function createOutbox(ctx, deps) {
       errorCode: row.error_code || null,
       errorHistory: parseJson(row.error_history, []),
       fallbackOf: row.fallback_of ?? null,
+      // Channels passed over for this message, with the reason.
+      skipped: parseJson(row.skipped, []),
+      // When the next channel takes over if no delivery is reported.
+      nextChannelAt: row.advance_at && ['sent', 'held'].includes(row.status) ? Number(row.advance_at) : null,
       source: row.source,
       transactional: Boolean(row.transactional),
       costCategory: row.cost_category || null,
@@ -214,6 +236,43 @@ function createOutbox(ctx, deps) {
     return deps.accounts.forChannel(row.channel);
   }
 
+  /** @param {object} row @returns {boolean} The chain has another channel. */
+  const hasNext = (row) => parseJson(row.chain, []).length > 0 && !row.advanced_at;
+
+  /**
+   * Hands a message to the next channel and records that this happened.
+   *
+   * @param {object} row
+   * @param {string} code - Why: the error, or NOT_DELIVERED_IN_TIME.
+   * @returns {Promise<void>}
+   */
+  async function next(row, code) {
+    const result = await onFailure(row, code);
+    if (!hasNext(row)) return;
+    await ctx
+      .knex(T.messages)
+      .where('id', row.id)
+      .update({ advance_at: null, ...(result ? { advanced_at: ctx.now() } : {}) });
+  }
+
+  /**
+   * Applies delivery reports that were faster than the answer to the send
+   * request (the row had no provider id yet).
+   *
+   * @param {string|null} providerMessageId
+   * @returns {Promise<void>}
+   */
+  async function applyEarly(providerMessageId) {
+    if (!providerMessageId) return;
+    const id = String(providerMessageId).slice(0, 128);
+    const rows = await ctx.knex(T.earlyStatuses).where('provider_message_id', id).orderBy('id');
+    for (const row of rows) {
+      const update = { providerMessageId: id, status: row.status, code: row.code, at: Number(row.at) };
+      await api.applyProviderStatus(update);
+      await ctx.knex(T.earlyStatuses).where('id', row.id).del();
+    }
+  }
+
   /**
    * Ends a message as failed and runs the failure hook (fallback, suppression).
    *
@@ -232,12 +291,13 @@ function createOutbox(ctx, deps) {
       error_history: pushHistory(row, code),
       lease_token: null,
       lease_until: null,
+      advance_at: hasNext(row) ? now + ADVANCE_LEASE_MS : null,
       ...extra,
     });
     if (!ok) return;
     await event(row.id, 'failed', code, now);
     emit(row, 'failed', code);
-    await onFailure({ ...row, status: 'failed', error_code: code }, code);
+    await next({ ...row, status: 'failed', error_code: code }, code);
   }
 
   /**
@@ -300,7 +360,10 @@ function createOutbox(ctx, deps) {
     }
 
     const attempt = Number(row.attempts) + 1;
-    if (!(await fenced(row, { phase: 'dispatching', attempts: attempt }))) return 'lost';
+    // The lease starts anew with the request: the last message of a slow batch
+    // must not run out of time while its provider is still answering.
+    const leaseUntil = ctx.now() + ctx.config.worker.leaseMs;
+    if (!(await fenced(row, { phase: 'dispatching', attempts: attempt, lease_until: leaseUntil }))) return 'lost';
     row.attempts = attempt;
 
     let result = null;
@@ -346,6 +409,14 @@ function createOutbox(ctx, deps) {
     }
 
     const done = ctx.now();
+    const accepted = {
+      provider_message_id: result.providerMessageId ? String(result.providerMessageId).slice(0, 128) : null,
+      provider_ref: result.providerRef ? String(result.providerRef).slice(0, 64) : null,
+      advance_at:
+        row.advance_after && REPORTS_DELIVERY.has(row.channel) && hasNext(row)
+          ? done + Number(row.advance_after) * 60_000
+          : null,
+    };
     if (result.outcome === 'accepted' && result.held) {
       // Meta accepted the request but holds the message (template pacing,
       // issue #18): not sent yet, not failed. The status webhook decides.
@@ -353,7 +424,7 @@ function createOutbox(ctx, deps) {
         status: 'held',
         phase: 'done',
         account_id: usedAccount.id,
-        provider_message_id: result.providerMessageId ? String(result.providerMessageId).slice(0, 128) : null,
+        ...accepted,
         error_code: String(result.code || 'HELD').slice(0, 64),
         lease_token: null,
         lease_until: null,
@@ -362,6 +433,7 @@ function createOutbox(ctx, deps) {
         await event(row.id, 'held', result.code, done);
         emit(row, 'held', result.code);
         ctx.log.info(`[magic-messagegate] message ${row.document_id} held by the provider (${result.code})`);
+        await applyEarly(accepted.provider_message_id);
         for (const update of Array.isArray(result.simulated) ? result.simulated : []) {
           await api.applyProviderStatus({
             providerMessageId: result.providerMessageId,
@@ -379,7 +451,7 @@ function createOutbox(ctx, deps) {
         phase: 'done',
         sent_at: done,
         account_id: usedAccount.id,
-        provider_message_id: result.providerMessageId ? String(result.providerMessageId).slice(0, 128) : null,
+        ...accepted,
         error_code: null,
         lease_token: null,
         lease_until: null,
@@ -388,6 +460,7 @@ function createOutbox(ctx, deps) {
         await event(row.id, 'sent', null, done);
         emit(row, 'sent');
         ctx.log.debug(`[magic-messagegate] sent ${row.document_id} via ${usedAccount.provider}`);
+        await applyEarly(accepted.provider_message_id);
         // Sandbox mode: apply the simulated provider statuses through the
         // same path as real webhooks.
         for (const update of Array.isArray(result.simulated) ? result.simulated : []) {
@@ -490,7 +563,7 @@ function createOutbox(ctx, deps) {
     toDto,
     TERMINAL,
 
-    /** @param {(row: object, code: string) => Promise<void>} fn */
+    /** @param {(row: object, code: string) => Promise<object|null>} fn */
     setFailureHandler(fn) {
       onFailure = fn;
     },
@@ -518,6 +591,9 @@ function createOutbox(ctx, deps) {
           ctx.encryptionKey
         ),
         content_sealed: sealContent(input.content, ctx.encryptionKey),
+        answers_sealed: input.answers ? seal(input.answers, ANSWERS, ctx.encryptionKey) : null,
+        advance_after: input.advanceAfterMinutes || null,
+        skipped: input.skipped?.length ? JSON.stringify(input.skipped) : null,
         attempts: 0,
         max_attempts: input.maxAttempts ?? ctx.config.retry.delaysMs.length + 1,
         next_attempt_at: now,
@@ -552,6 +628,9 @@ function createOutbox(ctx, deps) {
     /** Decrypted payload (server side only). */
     payloadOf: (row) => tryOpen(row.payload_sealed, PAYLOAD, ctx.encryptionKey),
 
+    /** Answers a message offered: `{ multiple, options: [{ title, payload }] }`, or null. */
+    answersOf: (row) => (row?.answers_sealed ? tryOpen(row.answers_sealed, ANSWERS, ctx.encryptionKey) : null),
+
     claim,
     dispatch,
 
@@ -578,6 +657,96 @@ function createOutbox(ctx, deps) {
       });
       await Promise.all(lanes);
       return { claimed: rows.length, results };
+    },
+
+    /**
+     * Works until nothing is due, so 200 messages do not wait for 20
+     * intervals. Messages deferred by a rate limit are waited for; the run
+     * ends after `maxMs` at the latest and continues with the next interval.
+     *
+     * @param {{maxMs?: number}} [options]
+     * @returns {Promise<number>} Messages handled.
+     */
+    async run({ maxMs = 60_000 } = {}) {
+      const end = Date.now() + maxMs;
+      let handled = 0;
+      stopped = false;
+      while (!stopped && Date.now() < end) {
+        const moved = await api.advance();
+        const { claimed } = await api.tick();
+        handled += claimed;
+        if (claimed || moved) continue;
+        const due = await ctx
+          .knex(T.messages)
+          .where({ status: 'queued', phase: 'queued' })
+          .andWhere('next_attempt_at', '<=', ctx.now() + 1_500)
+          .first('id');
+        if (!due) break;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      return handled;
+    },
+
+    /** Ends a running `run` after its current batch (shutdown). */
+    stop() {
+      stopped = true;
+    },
+
+    /**
+     * Moves messages to their next channel: failures whose process died
+     * before it could, and accepted messages without a delivery report in
+     * time. Safe to run in every process: a conditional update decides who
+     * handles a row.
+     *
+     * @param {number} [limit]
+     * @returns {Promise<number>} Rows handled by this process.
+     */
+    async advance(limit = 50) {
+      const now = ctx.now();
+      const rows = await ctx.knex(T.messages).where('advance_at', '<=', now).orderBy('advance_at').limit(limit);
+      let handled = 0;
+      for (const row of rows) {
+        const live = ['sent', 'held', 'failed'].includes(row.status);
+        const won = affected(
+          await ctx
+            .knex(T.messages)
+            .where({ id: row.id, status: row.status, advance_at: row.advance_at })
+            .update({ advance_at: live ? now + ADVANCE_LEASE_MS : null })
+        );
+        if (!won || !live) continue;
+        handled += 1;
+        const late = row.status !== 'failed';
+        const code = late ? 'NOT_DELIVERED_IN_TIME' : row.error_code;
+        if (late) await event(row.id, 'not-delivered', null, now);
+        await next(row, code);
+      }
+      return handled;
+    },
+
+    /**
+     * The message that already took over for `messageId`, if any.
+     *
+     * @param {number} messageId
+     * @returns {Promise<object|null>}
+     */
+    async fallbackFor(messageId) {
+      return (await ctx.knex(T.messages).where('fallback_of', messageId).first()) || null;
+    },
+
+    /**
+     * The contact answered a message, so it arrived: no other channel is needed.
+     *
+     * @param {number|null} messageId
+     * @returns {Promise<void>}
+     */
+    async answered(messageId) {
+      if (!messageId) return;
+      await ctx
+        .knex(T.messages)
+        .where('id', messageId)
+        .whereIn('status', ['sent', 'held'])
+        .whereNotNull('advance_at')
+        .update({ advance_at: null });
     },
 
     /**
@@ -640,6 +809,10 @@ function createOutbox(ctx, deps) {
           emit(row, 'expired', 'DEADLINE_PASSED');
         }
       }
+      await ctx
+        .knex(T.earlyStatuses)
+        .where('created_at', '<', now - EARLY_KEEP_MS)
+        .del();
       return { released, uncertain, expired };
     },
 
@@ -650,16 +823,32 @@ function createOutbox(ctx, deps) {
      * hold code.
      *
      * @param {{providerMessageId: string, status: 'sent'|'delivered'|'read'|'failed', at?: number, code?: string|null}} update
+     * @param {number} [tries] - Attempts when another report changes the message at the same moment.
      * @returns {Promise<object|null>} The updated row or null.
      */
-    async applyProviderStatus(update) {
+    async applyProviderStatus(update, tries = 4) {
       if (!update.providerMessageId) return null;
-      const row = await ctx
-        .knex(T.messages)
-        .where('provider_message_id', String(update.providerMessageId).slice(0, 128))
-        .first();
-      if (!row) return null;
+      const providerId = String(update.providerMessageId).slice(0, 128);
+      const find = () => ctx.knex(T.messages).where('provider_message_id', providerId).first();
       const at = Number(update.at) || ctx.now();
+      let row = await find();
+      if (!row) {
+        // Faster than the answer to our request, or a message of another
+        // system on the same number. Keep it, then look again: the sender
+        // stores the id first and reads the kept reports second.
+        if (!['delivered', 'read', 'failed'].includes(update.status)) return null;
+        const early = {
+          provider_message_id: providerId,
+          status: update.status,
+          code: update.code ? String(update.code).slice(0, 64) : null,
+          at,
+          created_at: ctx.now(),
+        };
+        await ctx.knex(T.earlyStatuses).insert(early);
+        row = await find();
+        if (!row) return null;
+        await ctx.knex(T.earlyStatuses).where({ provider_message_id: providerId, status: update.status }).del();
+      }
       const current = row.status;
       if (update.status === 'failed') {
         if (!['sent', 'held', 'uncertain', 'queued'].includes(current)) return row;
@@ -673,14 +862,15 @@ function createOutbox(ctx, deps) {
               failed_at: at,
               error_code: String(update.code || 'PROVIDER_FAILED').slice(0, 64),
               error_history: pushHistory(row, update.code || 'PROVIDER_FAILED'),
+              advance_at: hasNext(row) ? ctx.now() + ADVANCE_LEASE_MS : null,
               updated_at: ctx.now(),
             })
         );
-        if (!ok) return row;
+        if (!ok) return tries > 1 ? api.applyProviderStatus(update, tries - 1) : row;
         await event(row.id, 'failed', update.code, at);
         emit(row, 'failed', update.code);
         const failed = await ctx.knex(T.messages).where('id', row.id).first();
-        await onFailure(failed, update.code || 'PROVIDER_FAILED');
+        await next(failed, update.code || 'PROVIDER_FAILED');
         return failed;
       }
       const target = update.status;
@@ -692,11 +882,14 @@ function createOutbox(ctx, deps) {
       if (target === 'delivered' || target === 'read') {
         values.delivered_at = row.delivered_at || at;
         values.payload_sealed = null;
+        values.advance_at = null;
         if (!row.sent_at) values.sent_at = at;
       }
       if (target === 'read') values.read_at = at;
       const ok = affected(await ctx.knex(T.messages).where({ id: row.id, status: current }).update(values));
-      if (!ok) return row;
+      // "delivered" and "read" often arrive together: the slower one is
+      // applied to the new state instead of being dropped.
+      if (!ok) return tries > 1 ? api.applyProviderStatus(update, tries - 1) : row;
       if (current === 'held') await event(row.id, 'released', row.error_code, at);
       await event(row.id, target, null, at);
       emit(row, target);
@@ -821,6 +1014,7 @@ function createOutbox(ctx, deps) {
             next_attempt_at: now,
             not_after: notAfter,
             max_attempts: Number(row.attempts) + 1,
+            advance_at: null,
             lease_token: null,
             lease_until: null,
             updated_at: now,
@@ -848,10 +1042,15 @@ function createOutbox(ctx, deps) {
       }
       const now = ctx.now();
       const ok = affected(
-        await ctx
-          .knex(T.messages)
-          .where({ id: row.id, status: row.status, phase: row.phase })
-          .update({ status: 'discarded', phase: 'done', payload_sealed: null, content_sealed: null, updated_at: now })
+        await ctx.knex(T.messages).where({ id: row.id, status: row.status, phase: row.phase }).update({
+          status: 'discarded',
+          phase: 'done',
+          payload_sealed: null,
+          content_sealed: null,
+          answers_sealed: null,
+          advance_at: null,
+          updated_at: now,
+        })
       );
       if (!ok) throw new MessageGateError('STATE_CHANGED');
       await event(row.id, 'discarded', null, now);

@@ -207,6 +207,19 @@ module.exports = ({ strapi }) => {
       return core().templates.submitToMeta(paramId(ctx), accountId);
     }),
 
+    // Cross-channel messages: one text, one template per channel
+    listCompositions: read(() => core().compositions.list()),
+    getComposition: read(async (ctx) => ({
+      ...(await core().compositions.get(paramId(ctx))),
+      sendUrl: `${core().ctx.apiBase}/messages`,
+    })),
+    createComposition: write((ctx) => core().compositions.create(ctx.request.body || {})),
+    updateComposition: write((ctx) => core().compositions.update(paramId(ctx), ctx.request.body || {})),
+    deleteComposition: write(async (ctx) => {
+      await core().compositions.remove(paramId(ctx));
+      return { deleted: true };
+    }),
+
     // Messages
     listMessages: read(async (ctx) => core().messageLog.list(await filters(ctx), phones(ctx))),
     // Reply texts belong to the inbox permission; without it only their number is returned.

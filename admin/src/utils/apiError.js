@@ -25,6 +25,22 @@ export function apiError(error) {
  */
 export function errorMessage(t, error) {
   const { code, details, status } = apiError(error);
+  const known = codeMessage(t, code, details);
+  if (known) return known;
+  if (status === 403) return t('error.FORBIDDEN', 'You do not have permission for this action.');
+  return t('error.GENERIC', 'Something went wrong. Try again.');
+}
+
+/**
+ * Explanation of a MessageGate error code, also for the channels a message
+ * skipped.
+ *
+ * @param {(id: string, def: string, values?: object) => string} t - Translator.
+ * @param {string | null} code - Error code.
+ * @param {object} [details] - Safe details of the error.
+ * @returns {string | null} Message, or null for an unknown code.
+ */
+export function codeMessage(t, code, details = {}) {
   switch (code) {
     case 'INVALID_PHONE':
       return t('error.INVALID_PHONE', 'The phone number is not a valid mobile number.');
@@ -119,7 +135,6 @@ export function errorMessage(t, error) {
     case 'EMBEDDED_SIGNUP_DISABLED':
       return t('error.EMBEDDED_SIGNUP_DISABLED', 'Connecting with Meta is not set up on the server yet.');
     default:
-      if (status === 403) return t('error.FORBIDDEN', 'You do not have permission for this action.');
-      return t('error.GENERIC', 'Something went wrong. Try again.');
+      return null;
   }
 }

@@ -16,7 +16,7 @@ const { fakeStrapi, makeCtx } = require('./helpers/strapi');
 const webhookController = require('../server/src/controllers/webhooks');
 const meta = require('../server/src/adapters/meta');
 const { signMeta } = require('../server/src/utils/signatures');
-const { T, ensureSchema } = require('../server/src/store/schema');
+const { T, ensureSchema, SCHEMA_VERSION } = require('../server/src/store/schema');
 const { DEFAULTS } = require('../server/src/core/settings');
 
 let fake;
@@ -461,7 +461,7 @@ test('M6: the schema upgrade keeps windows that were open before 1.4 (backfill)'
   assert.equal(Number(rows[0].wa_inbound_at), 123);
   assert.equal(rows[1].wa_inbound_at, null);
   assert.ok(await knex.schema.hasTable(T.waWindows));
-  assert.equal((await knex(T.meta).where('meta_key', 'schema_version').first()).meta_value, '4');
+  assert.equal((await knex(T.meta).where('meta_key', 'schema_version').first()).meta_value, String(SCHEMA_VERSION));
   // A second run is a no-op.
   await ensureSchema(knex);
 });

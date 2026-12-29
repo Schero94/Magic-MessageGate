@@ -28,6 +28,7 @@ const {
 const { capture } = require('./contract/capture');
 const twilio = require('../server/src/adapters/twilio');
 const { signTwilio } = require('../server/src/utils/signatures');
+const { makeCore } = require('./helpers/core');
 
 const MESSAGES = '/2010-04-01/Accounts/{AccountSid}/Messages.json';
 const ACCOUNT = '/2010-04-01/Accounts/{Sid}.json';
@@ -205,6 +206,51 @@ test('twilio contract: RCS rich cards are created with the documented Content AP
     'content body'
   );
   assert.equal(res.ok, true);
+});
+
+test('twilio contract: a message for all channels becomes a documented RCS card', async () => {
+  const io = capture();
+  const core = await makeCore({ fetchImpl: io.fetchImpl });
+  const account = await core.accounts.create({
+    channel: 'rcs',
+    provider: 'twilio',
+    name: 'RCS',
+    config: { ...config, messagingServiceSid: `MG${'c'.repeat(32)}` },
+  });
+  const saved = await core.compositions.create({
+    key: 'appointment',
+    language: 'de',
+    name: 'Termin',
+    channels: ['rcs'],
+    message: {
+      title: 'Termin',
+      text: 'Hallo {{name}}, wann passt es?',
+      answers: {
+        kind: 'list',
+        options: ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag'].map((title, i) => ({
+          title,
+          payload: `day_${i}`,
+        })),
+      },
+      actions: [
+        { type: 'link', title: 'Anfahrt', url: 'https://shop.example.test/map/{{name}}' },
+        { type: 'phone', title: 'Anrufen', phone: '+4930123456' },
+      ],
+    },
+    variables: [{ name: 'name', example: 'Ana' }],
+  });
+  const [example] = Object.values(responseExamples(content.spec, 'post', CONTENT, '201'));
+  io.answer(201, { ...example, sid: `HX${'e'.repeat(32)}` });
+  await core.templates.submitToTwilio(saved.templates.rcs.id, account.id);
+  const { json } = io.requests.at(-1);
+  ok(validate(content.spec, requestSchema(content.spec, 'post', CONTENT, 'application/json'), json), 'content body');
+  const { actions } = json.types['twilio/card'];
+  assert.equal(actions.length, 7);
+  // https://www.twilio.com/docs/content/twiliocard: at most 11 buttons, quick replies up to 20 characters, others 25.
+  assert.ok(actions.length <= 11);
+  for (const action of actions) assert.ok(action.title.length <= (action.type === 'QUICK_REPLY' ? 20 : 25));
+  assert.match(json.types['twilio/text'].body, /1 Montag/, 'the text version numbers the answers');
+  assert.equal(actions.find((x) => x.type === 'URL').url, 'https://shop.example.test/map/{{1}}');
 });
 
 test('twilio contract: every webhook parameter MessageGate reads is documented', () => {

@@ -121,11 +121,23 @@ async function hit(knex, key, windowMs, amount = 1, now = Date.now()) {
     await knex(T.counters).insert({ counter_key: counterKey, hits: amount, expires_at: now + windowMs });
     return amount;
   } catch {
-    await knex(T.counters)
-      .where('counter_key', counterKey)
-      .update({ hits: knex.raw('hits + ?', [amount]) });
-    const row = await knex(T.counters).where('counter_key', counterKey).first('hits');
-    return Number(row?.hits || amount);
+    // Every caller needs its own count. Read back in a second statement,
+    // hits that arrive together would all see the final one, and free slots
+    // of a rate limit would be lost.
+    const add = (db) =>
+      db(T.counters)
+        .where('counter_key', counterKey)
+        .update({ hits: knex.raw('hits + ?', [amount]) });
+    if (dialectOf(knex) !== 'mysql') {
+      const [row] = await add(knex).returning('hits');
+      return Number(row?.hits || amount);
+    }
+    // MySQL has no RETURNING; the row stays locked until the transaction ends.
+    return knex.transaction(async (trx) => {
+      await add(trx);
+      const row = await trx(T.counters).where('counter_key', counterKey).first('hits');
+      return Number(row?.hits || amount);
+    });
   }
 }
 

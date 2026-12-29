@@ -2,8 +2,9 @@
  * Channel, provider and status vocabulary shared by every view.
  */
 
-export const CHANNELS = ['whatsapp', 'rcs', 'telegram', 'sms'];
-export const CHAIN_CHANNELS = ['whatsapp', 'rcs', 'telegram', 'sms', 'email'];
+/** In the order they are tried by default: SMS is always last. */
+export const CHANNELS = ['rcs', 'whatsapp', 'telegram', 'sms'];
+export const CHAIN_CHANNELS = [...CHANNELS, 'email'];
 
 export const PROVIDERS_BY_CHANNEL = {
   whatsapp: ['meta'],
@@ -129,4 +130,5 @@ export const eventLabels = (t) => ({
   expired: t('event.expired', 'Deadline passed'),
   discarded: t('event.discarded', 'Discarded by an admin'),
   'marked-sent': t('event.markedSent', 'Marked as sent by an admin'),
+  'not-delivered': t('event.notDelivered', 'No delivery report in time, next channel started'),
 });

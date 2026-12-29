@@ -16,6 +16,8 @@ const { createLookup } = require('./lookup');
 const { createAnalytics } = require('./analytics');
 const { createAttachments } = require('./attachments');
 const { createInbound } = require('./inbound');
+const { createAnswers } = require('./answers');
+const { createCompositions } = require('./compositions');
 const { createHooksOut } = require('./hooks-out');
 const { createMessageLog } = require('./message-log');
 const { ensureSchema } = require('../store/schema');
@@ -51,7 +53,9 @@ function createCore(input) {
   const sender = createSender(ctx, { settings, accounts, templates, contacts, outbox, lookup, attachments });
   outbox.setFailureHandler((row, code) => sender.onFailure(row, code));
   const inbound = createInbound(ctx, { settings, accounts, contacts, attachments });
-  const webhooks = createWebhooks(ctx, { settings, accounts, templates, contacts, outbox, inbound });
+  const answers = createAnswers(ctx, { settings, contacts, outbox });
+  const webhooks = createWebhooks(ctx, { settings, accounts, templates, contacts, outbox, inbound, answers });
+  const compositions = createCompositions(ctx, { templates });
   const messageLog = createMessageLog(ctx, { outbox, inbound, contacts, accounts });
   const analytics = createAnalytics(ctx);
   hooksOut = createHooksOut(ctx, { settings });
@@ -147,6 +151,8 @@ function createCore(input) {
       };
     }
     const at = ctx.now();
+    // Like a real SMS: "1" is the numbered answer of the last question.
+    const answer = channel === 'sms' && kind === 'text' ? await answers.fromText(contact, input.text, at) : null;
     const row = await inbound.record({
       provider: 'sandbox',
       providerMessageId: String(input.providerMessageId || crypto.randomBytes(12).toString('hex')).slice(0, 120),
@@ -161,8 +167,10 @@ function createCore(input) {
       location: input.location,
       replyMessageDocumentId: input.replyTo,
       at,
+      ...answer,
     });
     if (!row) return { duplicate: true };
+    await outbox.answered(row.reply_to_message_id);
     await contacts.touch(contact.id, 'inbound', at, channel, account?.id ?? null);
     return inbound.get(row.document_id);
   }
@@ -199,6 +207,7 @@ function createCore(input) {
     settings,
     accounts,
     templates,
+    compositions,
     contacts,
     outbox,
     messageLog,

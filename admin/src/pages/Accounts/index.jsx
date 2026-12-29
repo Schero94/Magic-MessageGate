@@ -16,12 +16,10 @@ import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useReturnFocus } from '../../hooks/useReturnFocus';
 import { ToneBadge } from '../../components/ui/StatusBadge';
 import { useT } from '../../hooks/useT';
-import { channelLabels, providerLabels } from '../../utils/channels';
+import { CHANNELS, channelLabels, providerLabels } from '../../utils/channels';
 import { webhookHint, webhookRegistrationView } from '../../utils/providers.mjs';
 import { reasonText } from '../../utils/reasons';
 import { AccountWizard } from './AccountWizard';
-
-const CHANNEL_ORDER = ['whatsapp', 'rcs', 'telegram', 'sms'];
 
 /**
  * seven.io webhook registration of an account: state, what it means and
@@ -293,6 +291,15 @@ const AccountCard = ({ account, rbac, onEdit, onChanged }) => {
           </Typography>
         )}
 
+        {account.provider === 'telegram' && account.webhookUrl && !account.receivesPolls ? (
+          <Notice title={t('accounts.telegram.polls', 'Polls need one more step')}>
+            {t(
+              'accounts.telegram.polls.body',
+              'Run "Test connection" once, so Telegram also reports votes. Until then, questions are sent with buttons.'
+            )}
+          </Notice>
+        ) : null}
+
         {account.provider === 'seven' ? (
           <SevenWebhook account={account} canManage={rbac.accounts.manage} onChanged={onChanged} />
         ) : null}
@@ -392,9 +399,7 @@ export const AccountsPage = () => {
       ) : (
         <Grid.Root gap={4}>
           {[...data]
-            .sort(
-              (a, b) => CHANNEL_ORDER.indexOf(a.channel) - CHANNEL_ORDER.indexOf(b.channel) || a.priority - b.priority
-            )
+            .sort((a, b) => CHANNELS.indexOf(a.channel) - CHANNELS.indexOf(b.channel) || a.priority - b.priority)
             .map((account) => (
               <Grid.Item key={account.id} col={6} xs={12} direction="column" alignItems="stretch">
                 <AccountCard

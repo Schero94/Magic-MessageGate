@@ -1,5 +1,45 @@
 # Changelog
 
+## [Unreleased]
+
+### Summary
+
+Write a message once and send it on every channel. A template can now have answer buttons, a list, a question, links, a call button and a code to copy, and each channel shows it in its own form: a rich card on RCS, a template with buttons on WhatsApp, buttons or a real poll on Telegram, numbered answers by SMS. MessageGate tries RCS, WhatsApp, Telegram and SMS in this order until one reaches the contact, and every answer arrives in the same form.
+
+### Action
+
+The database updates itself on the first start. With several Strapi instances, start one first and the others after it.
+
+* **Channel order.** If you never saved the settings, automatic messages now go RCS → WhatsApp → Telegram → SMS instead of WhatsApp → RCS → SMS. This only matters for templates that exist on several of these channels, with a connected account and consent. To keep the old order, move WhatsApp to the top in **Settings** and save. An order you saved stays as it is.
+* **Telegram votes.** Run **Test connection** once on each connected bot. Until then, MessageGate sends questions with buttons, because Telegram would not report the votes.
+* **Load.** Each process now sends up to 10 messages at once instead of 2, and keeps going until none is left. If your server or database is small, set `worker.batchSize: 10` and `worker.concurrency: 2` in `config/plugins.js` for the old values.
+
+### Added
+
+* **Templates for all channels.** One editor for the text, the answers and the buttons, with a preview per channel and a note where a channel shows something differently. A single channel can have a shorter text. Existing templates can be extended to the other channels.
+* **Answers from every channel.** A tap, a vote in a Telegram poll and an SMS with "2" arrive as the same answer, with the same value for your code. In the chat, an SMS answer shows the chosen option and what the contact typed.
+* **Telegram:** polls whose votes are assigned to the contact, buttons with links and codes to copy, and templates with a photo or a PDF.
+* **WhatsApp:** call buttons in templates, a fixed code in the copy button, and lists and link buttons within 24 hours of a message from the contact.
+* **RCS:** up to 11 buttons on a card instead of 4.
+* **Next channel without a delivery report** (Settings, off by default). If RCS or WhatsApp accept a message but report no delivery in time, the next channel follows. The contact can then get the message twice, for example when the phone was only off. `fallbackAfterMinutes` sets the time for a single message.
+* The message details list the channels that were skipped, with the reason, and when the next channel takes over.
+* The settings explain for each channel what is known before sending and what only the attempt shows.
+* For tests: the sandbox number `+4915550000010` never gets a delivery report, and `simulateInbound({ channel: 'sms', text: '2' })` answers the last question.
+
+### Changed
+
+* SMS has to be the last channel in a new or changed order. If a saved order has SMS earlier, it keeps working, and the settings offer to move it.
+* Defaults: `worker.batchSize` 25 (before 10), `worker.concurrency` 10 (before 2), `rateLimits.sendPerMinute` 600 (before 120).
+* The webhook rate limit only counts requests without a valid signature. Before, it could refuse real delivery reports from Twilio, seven.io and Telegram when many arrived at once.
+
+### Fixed
+
+* A delivery report that arrived before the provider had answered the send request was lost, so the message stayed on "sent". When "delivered" and "read" arrived at the same moment, one of them could be lost.
+* If a process stopped right after a message had failed, the next channel was never tried.
+* Under load, Telegram messages could be held back longer than the limits require.
+* Variables in the link buttons of RCS cards were not filled in.
+* The log and the chat showed WhatsApp formatting as characters, such as `*bold*`.
+
 # [1.6.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.5.0...messagegate-v1.6.0) (2026-12-29)
 
 ### What's in this release

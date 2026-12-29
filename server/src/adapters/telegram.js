@@ -13,6 +13,12 @@
  * - sendPhoto / sendDocument: `photo`/`document` as an HTTP URL, `caption`
  *   0-1024 characters after entity parsing. By URL: photos up to 5 MB, other
  *   files 20 MB, and sendDocument by URL only works for .PDF and .ZIP.
+ * - InlineKeyboardButton (read 2026-12-29): exactly one of callback_data (1-64
+ *   bytes), url (HTTP or tg://, no tel:) or copy_text.text (1-256 characters).
+ * - sendPoll (read 2026-12-29): question 1-300, 1-12 options of 1-100
+ *   characters, description 0-1024 with parse mode, media. `is_anonymous`
+ *   defaults to true, and only votes in non-anonymous polls are reported
+ *   (update `poll_answer`, which names the poll, not the message).
  * Bots cannot write to a phone number and get no read receipts.
  */
 const { request } = require('./http');
@@ -24,6 +30,18 @@ const MAX_DOWNLOAD = 20 * 1024 * 1024;
 
 const DEFAULT_BASE = 'https://api.telegram.org';
 const MAX_TEXT = 4096;
+/** Updates MessageGate handles. */
+const UPDATES = ['message', 'callback_query', 'poll_answer'];
+
+/**
+ * @param {{title: string, payload?: string, url?: string, copy?: string}} button
+ * @returns {object} InlineKeyboardButton
+ */
+const keyboardButton = (button) => {
+  if (button.url) return { text: button.title, url: button.url };
+  if (button.copy) return { text: button.title, copy_text: { text: button.copy } };
+  return { text: button.title, callback_data: button.payload };
+};
 
 /**
  * @param {{outcome: string, status: number, json: any, code: string|null, retryAfterMs: number|null}} res
@@ -81,10 +99,12 @@ module.exports = {
   channel: 'telegram',
   provider: 'telegram',
   MAX_TEXT,
+  UPDATES,
 
   /**
    * @param {{config: object, to: string, payload: {text: string}, settings?: object, fetchImpl?: Function}} input
-   * @returns {Promise<{outcome: string, providerMessageId: string|null, code: string|null, retryAfterMs: number|null, accountProblem: boolean, blocked: boolean}>}
+   * @returns {Promise<{outcome: string, providerMessageId: string|null, providerRef?: string, code: string|null, retryAfterMs: number|null, accountProblem: boolean, blocked: boolean}>}
+   *   `providerRef` is the poll id of a poll.
    */
   async send({ config, to, payload, settings, fetchImpl }) {
     let method = 'sendMessage';
@@ -102,11 +122,25 @@ module.exports = {
       body = { chat_id: to, [payload.kind]: payload.url, parse_mode: 'HTML' };
       if (payload.caption) body.caption = payload.caption;
     }
-    // Inline keyboard: one button per row, callback_data 1-64 bytes.
-    if (Array.isArray(payload.buttons) && payload.buttons.length) {
-      body.reply_markup = {
-        inline_keyboard: payload.buttons.map((b) => [{ text: b.title, callback_data: b.payload }]),
+    if (payload.kind === 'poll') {
+      method = 'sendPoll';
+      body = {
+        chat_id: to,
+        question: payload.question,
+        options: payload.options.map((text) => ({ text })),
+        // Anonymous votes are never reported to the bot.
+        is_anonymous: false,
+        type: 'regular',
+        allows_multiple_answers: payload.multiple === true,
+        // One final answer per contact, like a tapped button.
+        allows_revoting: false,
       };
+      if (payload.text) Object.assign(body, { description: payload.text, description_parse_mode: 'HTML' });
+      if (payload.photo) body.media = { type: 'photo', media: payload.photo };
+    }
+    // Inline keyboard: one button per row.
+    if (Array.isArray(payload.buttons) && payload.buttons.length) {
+      body.reply_markup = { inline_keyboard: payload.buttons.map((b) => [keyboardButton(b)]) };
     }
     const res = await request({
       url: url(config, settings, method),
@@ -117,7 +151,12 @@ module.exports = {
     });
     const mapped = classify(res);
     const id = res.json?.result?.message_id;
-    return { ...mapped, providerMessageId: id !== undefined && id !== null ? `${to}:${id}` : null };
+    const pollId = res.json?.result?.poll?.id;
+    return {
+      ...mapped,
+      providerMessageId: id !== undefined && id !== null ? `${to}:${id}` : null,
+      ...(pollId ? { providerRef: String(pollId) } : {}),
+    };
   },
 
   /**
@@ -193,7 +232,7 @@ module.exports = {
    * Registers the webhook with a secret token.
    *
    * @param {{config: object, webhookUrl: string, secretToken: string, settings?: object, fetchImpl?: Function}} input
-   * @returns {Promise<{ok: boolean, code: string|null}>}
+   * @returns {Promise<{ok: boolean, code: string|null, updates: string[]}>}
    */
   async setWebhook({ config, webhookUrl, secretToken, settings, fetchImpl }) {
     const res = await request({
@@ -202,13 +241,13 @@ module.exports = {
       body: JSON.stringify({
         url: webhookUrl,
         secret_token: secretToken,
-        allowed_updates: ['message', 'callback_query'],
+        allowed_updates: UPDATES,
         drop_pending_updates: false,
       }),
       timeoutMs: 10_000,
       fetchImpl,
     });
     const mapped = classify(res);
-    return { ok: mapped.outcome === 'accepted', code: mapped.code };
+    return { ok: mapped.outcome === 'accepted', code: mapped.code, updates: UPDATES };
   },
 };

@@ -4,11 +4,12 @@ import { useIntl } from 'react-intl';
 import { NavLink } from 'react-router-dom';
 import styled from 'styled-components';
 
+import { FormattedText } from '../../components/ui/FormattedText';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { channelLabels } from '../../utils/channels';
 import { deliveryMark } from '../../utils/chat.mjs';
-import { coordinates, excerpt, osmUrl } from '../../utils/inbox.mjs';
+import { coordinates, excerpt, osmUrl, plainMessage } from '../../utils/inbox.mjs';
 import { DeliveryMark } from './DeliveryMark';
 import { InboundMedia } from './InboundMedia';
 
@@ -100,7 +101,9 @@ const InboundContent = ({ item }) => {
           </MessageText>
         </Flex>
         <Typography variant="pi" textColor="neutral700">
-          {t('inbox.button.tapped', 'Tapped a button')}
+          {item.channel === 'sms' && item.text
+            ? t('chat.answer.typed', 'Answered with "{text}"', { text: excerpt(item.text, 40) })
+            : t('inbox.button.tapped', 'Tapped a button')}
         </Typography>
       </Flex>
     );
@@ -116,7 +119,12 @@ const InboundContent = ({ item }) => {
       </Flex>
     );
   }
-  if (item.text) return <MessageText textColor="neutral800">{item.text}</MessageText>;
+  if (item.text)
+    return (
+      <MessageText textColor="neutral800">
+        <FormattedText text={item.text} channel={item.channel} />
+      </MessageText>
+    );
   return (
     <Typography textColor="neutral700">
       {item.kind === 'other'
@@ -147,7 +155,9 @@ const OutboundContent = ({ item }) => {
         </Flex>
       ) : null}
       {item.text ? (
-        <MessageText textColor="buttonNeutral0">{item.text}</MessageText>
+        <MessageText textColor="buttonNeutral0">
+          <FormattedText text={item.text} channel={item.channel} />
+        </MessageText>
       ) : (
         <Box>
           {item.templateKey ? (
@@ -238,7 +248,7 @@ export const MessageBubble = ({ item, answered, first, last, showChannel, newest
               marginBottom={2}
             >
               <MessageText variant="pi" textColor="neutral600">
-                {excerpt(answered?.text, 120) ||
+                {excerpt(answered && plainMessage(answered), 120) ||
                   answered?.templateKey ||
                   t('inbox.replyTo', 'Answer to a message sent from MessageGate')}
               </MessageText>

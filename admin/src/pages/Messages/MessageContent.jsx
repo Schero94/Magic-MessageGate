@@ -1,6 +1,7 @@
 import { Box, Button, Flex, Typography } from '@strapi/design-system';
 import { Mail, Paperclip } from '@strapi/icons';
 
+import { FormattedText } from '../../components/ui/FormattedText';
 import { RelativeTime } from '../../components/ui/RelativeTime';
 import { ToneBadge } from '../../components/ui/StatusBadge';
 import { Wrap } from '../../components/ui/CardList';
@@ -27,7 +28,7 @@ export const SentContent = ({ m }) => {
         <Flex direction="column" alignItems="flex-start" gap={3} minWidth={0}>
           {text ? (
             <Wrap textColor="neutral800" style={{ whiteSpace: 'pre-wrap' }}>
-              {text}
+              <FormattedText text={text} channel={m.channel} />
             </Wrap>
           ) : (
             <Typography textColor="neutral700">

@@ -373,6 +373,187 @@
         "required": ["photo"],
         "type": "object"
       },
+      "sendPoll": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_adding_options": {
+            "description": "Pass True if answer options can be added to the poll after creation; not supported for anonymous polls and quizzes",
+            "type": "boolean"
+          },
+          "allow_paid_broadcast": {
+            "description": "Pass True to allow up to 1000 messages per second, ignoring broadcasting limits for a fee of 0.1 Telegram Stars per message. The relevant Stars will be withdrawn from the bot's balance.",
+            "type": "boolean"
+          },
+          "allows_multiple_answers": {
+            "description": "Pass True if the poll allows multiple answers, defaults to False",
+            "type": "boolean"
+          },
+          "allows_revoting": {
+            "description": "Pass True if the poll allows changing the chosen answer options, defaults to False for quizzes and to True for regular polls",
+            "type": "boolean"
+          },
+          "business_connection_id": {
+            "description": "Unique identifier of the business connection on behalf of which the message will be sent",
+            "type": "string"
+          },
+          "chat_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "description": "Unique identifier for the target chat or username of the target bot, supergroup, or channel in the format @username. Polls can't be sent to channel direct messages chats."
+          },
+          "close_date": {
+            "description": "Point in time (Unix timestamp) when the poll will be automatically closed. Must be at least 5 and no more than 2628000 seconds in the future. Can't be used together with open_period.",
+            "type": "integer"
+          },
+          "correct_option_ids": {
+            "description": "A JSON-serialized list of monotonically increasing 0-based identifiers of the correct answer options, required for polls in quiz mode",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "country_codes": {
+            "description": "A JSON-serialized list of 0-12 two-letter ISO 3166-1 alpha-2 country codes indicating the countries from which users can vote in the poll; for channel chats only. Use “FT” as a country code to allow users with anonymous numbers to vote. If omitted or empty, then users from any country can participate in the poll.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "description": "Description of the poll to be sent, 0-1024 characters after entities parsing",
+            "type": "string"
+          },
+          "description_entities": {
+            "description": "A JSON-serialized list of special entities that appear in the poll description, which can be specified instead of description_parse_mode",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "description_parse_mode": {
+            "description": "Mode for parsing entities in the poll description. See formatting options for more details.",
+            "type": "string"
+          },
+          "disable_notification": {
+            "description": "Sends the message silently. Users will receive a notification with no sound.",
+            "type": "boolean"
+          },
+          "explanation": {
+            "description": "Text that is shown when a user chooses an incorrect answer or taps on the lamp icon in a quiz-style poll, 0-200 characters with at most 2 line feeds after entities parsing",
+            "type": "string"
+          },
+          "explanation_entities": {
+            "description": "A JSON-serialized list of special entities that appear in the poll explanation. It can be specified instead of explanation_parse_mode.",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "explanation_media": {
+            "description": "Media added to the quiz explanation",
+            "type": "object"
+          },
+          "explanation_parse_mode": {
+            "description": "Mode for parsing entities in the explanation. See formatting options for more details.",
+            "type": "string"
+          },
+          "hide_results_until_closes": {
+            "description": "Pass True if poll results must be shown only after the poll closes",
+            "type": "boolean"
+          },
+          "is_anonymous": {
+            "description": "True, if the poll needs to be anonymous, defaults to True",
+            "type": "boolean"
+          },
+          "is_closed": {
+            "description": "Pass True if the poll needs to be immediately closed. This can be useful for poll preview.",
+            "type": "boolean"
+          },
+          "media": {
+            "description": "Media added to the poll description",
+            "type": "object"
+          },
+          "members_only": {
+            "description": "Pass True if voting is limited to users who have been members of the chat where the poll is being sent for more than 24 hours; for channel chats only",
+            "type": "boolean"
+          },
+          "message_effect_id": {
+            "description": "Unique identifier of the message effect to be added to the message; for private chats only",
+            "type": "string"
+          },
+          "message_thread_id": {
+            "description": "Unique identifier for the target message thread (topic) of a forum; for forum supergroups and private chats of bots with forum topic mode enabled only",
+            "type": "integer"
+          },
+          "open_period": {
+            "description": "Amount of time in seconds the poll will be active after creation, 5-2628000. Can't be used together with close_date.",
+            "type": "integer"
+          },
+          "options": {
+            "description": "A JSON-serialized list of 1-12 answer options",
+            "items": {
+              "$ref": "#/types/InputPollOption"
+            },
+            "type": "array"
+          },
+          "protect_content": {
+            "description": "Protects the contents of the sent message from forwarding and saving",
+            "type": "boolean"
+          },
+          "question": {
+            "description": "Poll question, 1-300 characters",
+            "type": "string"
+          },
+          "question_entities": {
+            "description": "A JSON-serialized list of special entities that appear in the poll question. It can be specified instead of question_parse_mode.",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "question_parse_mode": {
+            "description": "Mode for parsing entities in the question. See formatting options for more details. Currently, only custom emoji entities are allowed.",
+            "type": "string"
+          },
+          "reply_markup": {
+            "anyOf": [
+              {
+                "$ref": "#/types/InlineKeyboardMarkup"
+              },
+              {
+                "type": "object"
+              },
+              {
+                "type": "object"
+              },
+              {
+                "type": "object"
+              }
+            ],
+            "description": "Additional interface options. A JSON-serialized object for an inline keyboard, custom reply keyboard, instructions to remove a reply keyboard or to force a reply from the user."
+          },
+          "reply_parameters": {
+            "description": "Description of the message to reply to",
+            "type": "object"
+          },
+          "shuffle_options": {
+            "description": "Pass True if the poll options must be shown in random order",
+            "type": "boolean"
+          },
+          "type": {
+            "description": "Poll type, “quiz” or “regular”, defaults to “regular”",
+            "type": "string"
+          }
+        },
+        "required": ["chat_id", "question", "options"],
+        "type": "object"
+      },
       "setWebhook": {
         "additionalProperties": false,
         "properties": {
@@ -624,6 +805,16 @@
         "required": ["id", "type"],
         "type": "object"
       },
+      "CopyTextButton": {
+        "properties": {
+          "text": {
+            "description": "The text to be copied to the clipboard; 1-256 characters",
+            "type": "string"
+          }
+        },
+        "required": ["text"],
+        "type": "object"
+      },
       "Document": {
         "properties": {
           "file_id": {
@@ -687,8 +878,8 @@
             "type": "object"
           },
           "copy_text": {
-            "description": "Optional. Description of the button that copies the specified text to the clipboard",
-            "type": "object"
+            "$ref": "#/types/CopyTextButton",
+            "description": "Optional. Description of the button that copies the specified text to the clipboard"
           },
           "disabled": {
             "description": "Optional. If set, then the button is disabled and does nothing",
@@ -756,6 +947,31 @@
           }
         },
         "required": ["inline_keyboard"],
+        "type": "object"
+      },
+      "InputPollOption": {
+        "properties": {
+          "media": {
+            "description": "Optional. Media added to the poll option",
+            "type": "object"
+          },
+          "text": {
+            "description": "Option text, 1-100 characters",
+            "type": "string"
+          },
+          "text_entities": {
+            "description": "Optional. A JSON-serialized list of special entities that appear in the poll option text. It can be specified instead of text_parse_mode.",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "text_parse_mode": {
+            "description": "Optional. Mode for parsing entities in the text. See formatting options for more details. Currently, only custom emoji entities are allowed.",
+            "type": "string"
+          }
+        },
+        "required": ["text"],
         "type": "object"
       },
       "LinkPreviewOptions": {
@@ -1148,8 +1364,8 @@
             "type": "object"
           },
           "poll": {
-            "description": "Optional. Message is a native poll, information about the poll",
-            "type": "object"
+            "$ref": "#/types/Poll",
+            "description": "Optional. Message is a native poll, information about the poll"
           },
           "poll_option_added": {
             "description": "Optional. Service message: answer option was added to a poll",
@@ -1395,6 +1611,198 @@
         "required": ["file_id", "file_unique_id", "width", "height"],
         "type": "object"
       },
+      "Poll": {
+        "properties": {
+          "allows_multiple_answers": {
+            "description": "True, if the poll allows multiple answers",
+            "type": "boolean"
+          },
+          "allows_revoting": {
+            "description": "True, if the poll allows changing the chosen answer options",
+            "type": "boolean"
+          },
+          "close_date": {
+            "description": "Optional. Point in time (Unix timestamp) when the poll will be automatically closed",
+            "type": "integer"
+          },
+          "correct_option_ids": {
+            "description": "Optional. Array of 0-based identifiers of the correct answer options. Available only for polls in quiz mode which are closed or were sent (not forwarded) by the bot or to the private chat with the bot.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "country_codes": {
+            "description": "Optional. A list of two-letter ISO 3166-1 alpha-2 country codes indicating the countries from which users can vote in the poll. The country code “FT” is used for users with anonymous numbers. If omitted, then users from any country can participate in the poll.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": {
+            "description": "Optional. Description of the poll; for polls inside the Message object only",
+            "type": "string"
+          },
+          "description_entities": {
+            "description": "Optional. Special entities like usernames, URLs, bot commands, etc. that appear in the description",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "explanation": {
+            "description": "Optional. Text that is shown when a user chooses an incorrect answer or taps on the lamp icon in a quiz-style poll, 0-200 characters",
+            "type": "string"
+          },
+          "explanation_entities": {
+            "description": "Optional. Special entities like usernames, URLs, bot commands, etc. that appear in the explanation",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "explanation_media": {
+            "description": "Optional. Media added to the quiz explanation",
+            "type": "object"
+          },
+          "id": {
+            "description": "Unique poll identifier",
+            "type": "string"
+          },
+          "is_anonymous": {
+            "description": "True, if the poll is anonymous",
+            "type": "boolean"
+          },
+          "is_closed": {
+            "description": "True, if the poll is closed",
+            "type": "boolean"
+          },
+          "media": {
+            "description": "Optional. Media added to the poll description; for polls inside the Message object only",
+            "type": "object"
+          },
+          "members_only": {
+            "description": "True, if voting is limited to users who have been members of the chat where the poll was originally sent for more than 24 hours",
+            "type": "boolean"
+          },
+          "open_period": {
+            "description": "Optional. Amount of time in seconds the poll will be active after creation",
+            "type": "integer"
+          },
+          "options": {
+            "description": "List of poll options",
+            "items": {
+              "$ref": "#/types/PollOption"
+            },
+            "type": "array"
+          },
+          "question": {
+            "description": "Poll question, 1-300 characters",
+            "type": "string"
+          },
+          "question_entities": {
+            "description": "Optional. Special entities that appear in the question. Currently, only custom emoji entities are allowed in poll questions",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "total_voter_count": {
+            "description": "Total number of users that voted in the poll",
+            "type": "integer"
+          },
+          "type": {
+            "description": "Poll type, currently can be “regular” or “quiz”",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "question",
+          "options",
+          "total_voter_count",
+          "is_closed",
+          "is_anonymous",
+          "type",
+          "allows_multiple_answers",
+          "allows_revoting",
+          "members_only"
+        ],
+        "type": "object"
+      },
+      "PollAnswer": {
+        "properties": {
+          "option_ids": {
+            "description": "0-based identifiers of chosen answer options. May be empty if the vote was retracted.",
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "option_persistent_ids": {
+            "description": "Persistent identifiers of the chosen answer options. May be empty if the vote was retracted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "poll_id": {
+            "description": "Unique poll identifier",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/types/User",
+            "description": "Optional. The user that changed the answer to the poll, if the voter isn't anonymous"
+          },
+          "voter_chat": {
+            "$ref": "#/types/Chat",
+            "description": "Optional. The chat that changed the answer to the poll, if the voter is anonymous"
+          }
+        },
+        "required": ["poll_id", "option_ids", "option_persistent_ids"],
+        "type": "object"
+      },
+      "PollOption": {
+        "properties": {
+          "added_by_chat": {
+            "$ref": "#/types/Chat",
+            "description": "Optional. Chat that added the option; omitted if the option wasn't added by a chat after poll creation"
+          },
+          "added_by_user": {
+            "$ref": "#/types/User",
+            "description": "Optional. User who added the option; omitted if the option wasn't added by a user after poll creation"
+          },
+          "addition_date": {
+            "description": "Optional. Point in time (Unix timestamp) when the option was added; omitted if the option existed in the original poll",
+            "type": "integer"
+          },
+          "media": {
+            "description": "Optional. Media added to the poll option",
+            "type": "object"
+          },
+          "persistent_id": {
+            "description": "Unique identifier of the option, persistent on option addition and deletion",
+            "type": "string"
+          },
+          "text": {
+            "description": "Option text, 1-100 characters",
+            "type": "string"
+          },
+          "text_entities": {
+            "description": "Optional. Special entities that appear in the option text. Currently, only custom emoji entities are allowed in poll option texts",
+            "items": {
+              "$ref": "#/types/MessageEntity"
+            },
+            "type": "array"
+          },
+          "voter_count": {
+            "description": "Number of users who voted for this option; may be 0 if unknown",
+            "type": "integer"
+          }
+        },
+        "required": ["persistent_id", "text", "voter_count"],
+        "type": "object"
+      },
       "ResponseParameters": {
         "properties": {
           "migrate_to_chat_id": {
@@ -1554,12 +1962,12 @@
             "type": "object"
           },
           "poll": {
-            "description": "Optional. New poll state. Bots receive only updates about manually stopped polls and polls which are sent by the bot.",
-            "type": "object"
+            "$ref": "#/types/Poll",
+            "description": "Optional. New poll state. Bots receive only updates about manually stopped polls and polls which are sent by the bot."
           },
           "poll_answer": {
-            "description": "Optional. A user changed their answer in a non-anonymous poll. Bots receive new votes only in polls that were sent by the bot itself.",
-            "type": "object"
+            "$ref": "#/types/PollAnswer",
+            "description": "Optional. A user changed their answer in a non-anonymous poll. Bots receive new votes only in polls that were sent by the bot itself."
           },
           "pre_checkout_query": {
             "description": "Optional. New incoming pre-checkout query. Contains full information about checkout.",

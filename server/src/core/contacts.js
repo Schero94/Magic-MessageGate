@@ -810,9 +810,14 @@ function createContacts(ctx) {
       const row = await api.getRow(documentId);
       if (!row) throw new MessageGateError('NOT_FOUND');
       await ctx.knex.transaction(async (trx) => {
-        await trx(T.messages)
-          .where('contact_id', row.id)
-          .update({ contact_id: null, payload_sealed: null, content_sealed: null, metadata: null });
+        await trx(T.messages).where('contact_id', row.id).update({
+          contact_id: null,
+          payload_sealed: null,
+          content_sealed: null,
+          answers_sealed: null,
+          advance_at: null,
+          metadata: null,
+        });
         await trx(T.consents).where('contact_id', row.id).del();
         await trx(T.suppressions).where('contact_id', row.id).del();
         await trx(T.linkTokens).where('contact_id', row.id).del();

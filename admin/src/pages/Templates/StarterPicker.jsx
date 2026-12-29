@@ -57,11 +57,11 @@ const StarterCard = ({ title, text, action, label, onUse }) => (
 );
 
 /**
- * First step of a new template: channel, language and a ready text to start
- * from, or an empty template. The choice goes into the URL, so "Back" in
+ * First step of a new template: all channels or a single one, language and a
+ * ready text to start from, or an empty template. The choice goes into the URL, so "Back" in
  * the editor returns here (channel and language replace the history entry).
  *
- * @param {{ channel: string, language: string }} props - Current choice.
+ * @param {{ channel: string, language: string }} props - Current choice; `all` is one template for every channel.
  * @returns {JSX.Element} Picker page.
  */
 export const StarterPicker = ({ channel, language }) => {
@@ -85,15 +85,29 @@ export const StarterPicker = ({ channel, language }) => {
           <Box background="neutral0" hasRadius shadow="filterShadow" padding={4}>
             <Grid.Root gap={4}>
               <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">
-                <Field.Root name="channel">
+                <Field.Root
+                  name="channel"
+                  hint={
+                    channel === 'all'
+                      ? t(
+                          'starter.channel.all.hint',
+                          'Written once. Sending uses the first channel that reaches the contact.'
+                        )
+                      : t('starter.channel.one.hint', 'For wording that only this channel gets.')
+                  }
+                >
                   <Field.Label>{t('editor.channel', 'Channel')}</Field.Label>
                   <SingleSelect value={channel} onChange={(value) => onChoose({ channel: String(value) })}>
+                    <SingleSelectOption value="all">
+                      {t('messages.filter.allChannels', 'All channels')}
+                    </SingleSelectOption>
                     {CHANNELS.map((c) => (
                       <SingleSelectOption key={c} value={c}>
                         {channels[c]}
                       </SingleSelectOption>
                     ))}
                   </SingleSelect>
+                  <Field.Hint />
                 </Field.Root>
               </Grid.Item>
               <Grid.Item col={4} s={6} xs={12} direction="column" alignItems="stretch">

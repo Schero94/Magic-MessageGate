@@ -6,8 +6,15 @@ import { syncVariables } from './templates.mjs';
 /** @param {string} value @returns {string} JavaScript string literal in single quotes. */
 const quote = (value) => `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`;
 
-/** @param {object} template @returns {Array<[string, string]>} Variable names with a sample value. */
-const samples = (template) => syncVariables(template).map((v) => [v.name, v.example || v.label || v.name]);
+/**
+ * @param {object} template - Template, or `{ key, channel: 'auto', language, variables }` for one on all channels.
+ * @returns {Array<[string, string]>} Variable names with a sample value.
+ */
+const samples = (template) =>
+  (template.content ? syncVariables(template) : template.variables || []).map((v) => [
+    v.name,
+    v.example || v.label || v.name,
+  ]);
 
 /**
  * Call of the `messages` service inside the Strapi project.
