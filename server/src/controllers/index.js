@@ -6,5 +6,6 @@ module.exports = {
   webhooks: require('./webhooks'),
   'inbound-api': require('./inbound-api'),
   'log-api': require('./log-api'),
+  'template-api': require('./template-api'),
   files: require('./files'),
 };

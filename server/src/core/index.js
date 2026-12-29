@@ -20,6 +20,7 @@ const { createAttachments } = require('./attachments');
 const { createInbound } = require('./inbound');
 const { createAnswers } = require('./answers');
 const { createCompositions } = require('./compositions');
+const { createAsCode } = require('./as-code');
 const { createHooksOut } = require('./hooks-out');
 const { createMessageLog } = require('./message-log');
 const { ensureSchema } = require('../store/schema');
@@ -244,8 +245,11 @@ function createCore(input) {
     await contacts.erase(documentId);
   }
 
+  const asCode = createAsCode(ctx, { settings, accounts, templates, compositions, submitTemplate });
+
   return {
     ctx,
+    asCode,
     exportContact,
     eraseContact,
     settings,

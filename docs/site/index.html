@@ -661,6 +661,35 @@
     idempotencyKey: 'order-shipped-A-10423',
   });</code></pre>
           </div>
+          <h3>Set up from code</h3>
+          <div class="code-card">
+            <pre><code>// src/index.js, bootstrap({ strapi })
+await strapi.plugin('magic-messagegate').service('templates').define({
+  key: 'appointment_reminder',
+  language: 'en',
+  name: 'Appointment reminder',
+  channels: ['rcs', 'whatsapp', 'telegram', 'sms'],
+  message: {
+    text: 'Hello {{first_name}}, does {{time}} still suit you?',
+    answers: {
+      kind: 'buttons',
+      options: [
+        { title: 'Yes', payload: 'yes' },
+        { title: 'No', payload: 'no' },
+      ],
+    },
+  },
+  variables: [
+    { name: 'first_name', example: 'Anna' },
+    { name: 'time', example: '14:30' },
+  ],
+  submit: true,
+});</code></pre>
+          </div>
+          <p>
+            Accounts and settings work the same way with <code>accounts.define</code> and <code>settings.update</code>.
+            At every start MessageGate creates what is missing, changes what differs and leaves the rest alone.
+          </p>
           <h3>From another service</h3>
           <div class="code-card">
             <pre><code>curl -X POST https://cms.example.com/api/magic-messagegate/messages \
@@ -673,7 +702,8 @@
             <code>200</code> with <code>duplicate: true</code> for a repeated idempotency key, and the plan without
             sending for <code>"dryRun": true</code>. Other routes: <code>GET /messages/:id</code>,
             <code>POST /consent</code>, <code>POST /telegram-link</code>, <code>POST /lookup</code>,
-            <code>POST /capabilities</code>, <code>POST /templates/render</code>, and for inbound messages (a separate
+            <code>POST /capabilities</code>, <code>POST /templates/render</code>, for templates (a separate
+            permission) <code>GET /templates</code>, <code>PUT /templates/:key/:language</code>, and for inbound messages (a separate
             permission) <code>GET /inbound</code>, <code>GET /inbound/:id/media</code>,
             <code>POST /inbound/:id/reply</code>, <code>GET /conversations/:contactId</code>.
           </p>

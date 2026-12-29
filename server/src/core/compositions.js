@@ -12,6 +12,7 @@
  * A template that somebody edits on its own is detached (templates.update)
  * and is then left alone, until it is replaced on purpose.
  */
+const { isDeepStrictEqual } = require('node:util');
 const { z } = require('zod');
 const { T } = require('../store/schema');
 const { affected } = require('../store/coordination');
@@ -247,6 +248,29 @@ function createCompositions(ctx, deps) {
     };
   }
 
+  /** Fields the schema does not know, so that a typo is an error instead of being ignored. */
+  const unknownOf = (input) =>
+    Object.fromEntries(Object.entries(input).filter(([name]) => !(name in compositionSchema.shape)));
+
+  /**
+   * A stored message with changes. Key and language stay as they are:
+   * messages in the log and the code of the app refer to them.
+   *
+   * @param {object} current - DTO.
+   * @param {object} changes
+   * @returns {object} Input for `check`.
+   */
+  const merged = (current, changes) => ({
+    key: current.key,
+    language: current.language,
+    name: changes.name ?? current.name,
+    category: changes.category ?? current.category,
+    message: changes.message ?? current.message,
+    variables: changes.variables ?? current.variables,
+    channels: changes.channels ?? current.channels,
+    isActive: changes.isActive ?? current.isActive,
+  });
+
   const api = {
     /**
      * @param {string} documentId
@@ -322,9 +346,36 @@ function createCompositions(ctx, deps) {
     },
 
     /**
-     * Key and language stay as they are: messages in the log and the code of
-     * the app refer to them.
+     * Creates the message with this key and language, or changes it where it
+     * differs from the input. What the input leaves out stays as it is.
      *
+     * @param {object} input - As in `create`.
+     * @param {{overwrite?: boolean}} [settings] - `overwrite: false` never changes an existing message.
+     * @returns {Promise<{change: 'created'|'updated'|'unchanged', template: object}>}
+     * @throws {MessageGateError} CONFIG_INVALID, STATE_CHANGED
+     */
+    async define(input, { overwrite = true } = {}) {
+      const { replace, rest } = options(input);
+      const { key, language } = rest;
+      const known = typeof key === 'string' && typeof language === 'string';
+      const row = known ? await ctx.knex(T.compositions).where({ key, language }).first() : null;
+      if (!row) return { change: 'created', template: await api.create({ ...rest, replace }) };
+      const current = await api.get(row.document_id);
+      if (!overwrite) return { change: 'unchanged', template: current };
+      const { data, variables } = check({ ...merged(current, rest), ...unknownOf(rest) });
+      const stored = ({ name, category, message, channels, isActive }, vars) =>
+        JSON.parse(JSON.stringify({ name, category, message, channels, isActive, vars }));
+      const complete = current.channels.every((channel) => {
+        const template = current.templates[channel];
+        return template && (template.linked || !replace.includes(channel));
+      });
+      if (complete && isDeepStrictEqual(stored(data, variables), stored(current, current.variables)))
+        return { change: 'unchanged', template: current };
+      const template = await api.update(current.id, { ...rest, replace, version: current.version });
+      return { change: 'updated', template };
+    },
+
+    /**
      * @param {string} documentId
      * @param {object} input - As in `create`, plus the `version` that was edited.
      * @returns {Promise<object>} DTO
@@ -335,16 +386,7 @@ function createCompositions(ctx, deps) {
       if (!row) throw new MessageGateError('NOT_FOUND');
       const { replace, version, rest } = options(input);
       const current = toDto(row, new Map());
-      const { data, compiled, variables } = check({
-        key: row.key,
-        language: row.language,
-        name: rest.name ?? current.name,
-        category: rest.category ?? current.category,
-        message: rest.message ?? current.message,
-        variables: rest.variables ?? current.variables,
-        channels: rest.channels ?? current.channels,
-        isActive: rest.isActive ?? current.isActive,
-      });
+      const { data, compiled, variables } = check(merged(current, rest));
       await checkReplace(row, replace);
       const saved = await ctx
         .knex(T.compositions)

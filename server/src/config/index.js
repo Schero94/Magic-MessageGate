@@ -52,6 +52,7 @@ const schema = z
     rateLimits: z
       .object({
         sendPerMinute: z.number().int().min(1).max(100_000).default(600),
+        templatesPerMinute: z.number().int().min(1).max(100_000).default(60),
         // Per webhook URL; signature-valid Meta POSTs are not counted.
         webhookPerMinute: z.number().int().min(10).max(1_000_000).default(1_200),
         adminWritePerMinute: z.number().int().min(1).max(10_000).default(60),

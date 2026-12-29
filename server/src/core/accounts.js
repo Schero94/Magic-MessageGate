@@ -6,6 +6,7 @@
  * and never leave the server; DTOs only show which secrets are set.
  */
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { z } = require('zod');
 const { T } = require('../store/schema');
 const { PROVIDERS_BY_CHANNEL } = require('../adapters');
@@ -714,6 +715,33 @@ function createAccounts(ctx) {
         await trx(T.accounts).where('id', row.id).update(update);
       });
       return toDto(await api.getRow(documentId));
+    },
+
+    /**
+     * Creates the account with this channel, provider and name, or changes it
+     * where it differs from the input. What the input leaves out stays as it is.
+     *
+     * @param {object} input - As in `create`.
+     * @returns {Promise<{change: 'created'|'updated'|'unchanged', account: object}>} DTO without secrets.
+     * @throws {MessageGateError} CONFIG_INVALID
+     */
+    async define(input) {
+      const { channel, provider, name, loginFrom, ...given } = input || {};
+      const known = [channel, provider, name].every((value) => typeof value === 'string');
+      const row = known
+        ? await ctx.knex(T.accounts).where({ channel, provider, name: name.trim() }).orderBy('id').first()
+        : null;
+      if (!row) return { change: 'created', account: await api.create(input) };
+      const login = await loginOf(provider, loginFrom);
+      const patch = { ...given, ...(given.config || loginFrom ? { config: { ...login, ...given.config } } : {}) };
+      const before = { ...toDto(row), config: decrypt(row) };
+      const after = {
+        ...patch,
+        ...(patch.config ? { config: buildConfig(provider, patch.config, before.config) } : {}),
+      };
+      if (Object.entries(after).every(([key, value]) => value === undefined || isDeepStrictEqual(value, before[key])))
+        return { change: 'unchanged', account: toDto(row) };
+      return { change: 'updated', account: await api.update(row.document_id, patch) };
     },
 
     /**

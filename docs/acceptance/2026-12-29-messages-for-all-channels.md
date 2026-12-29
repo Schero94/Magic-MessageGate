@@ -56,6 +56,14 @@ A second pass over the finished branch found four mistakes, each now covered by 
 
 The layout matrix ran again after the changes (392 screens, no problem), together with the click path, the update of a 1.6.0 database and the load test on SQLite and PostgreSQL.
 
+## Set up from code
+
+Strapi 5.68.0, SQLite, sandbox mode, a new database, and an app that describes two Twilio accounts, two settings and a template in `bootstrap`:
+
+- The first start created everything, tested both accounts and submitted the template. The second start changed nothing and called no provider. The results contain no secret.
+- Content API: no token and a token that only sends got `403`; a token with the template permissions listed, created (`201`), repeated (`200`, `unchanged`) and submitted templates, and could not send. A mistake in the input answered `400` with the field.
+- PostgreSQL: six processes that start at the same moment create each account and template once and register the webhook once (`tests/pg/as-code-pg.test.js`).
+
 ## Not done
 
 - Live providers. Requests and webhooks are checked against the published specifications (see [contract tests](../contract-tests.md)), but no real phone received these messages.

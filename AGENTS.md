@@ -62,13 +62,29 @@ const result = await mg.service('messages').send({
 | `messages`      | `list({ page?, pageSize?, status?, channel?, templateKey?, contactId?, phone?, replied?, from?, to? }, { revealPhone? })` | `{ results: log entry[], pagination }`, newest first                                                                                |
 | `messages`      | `retry(id, { confirmDuplicateRisk? })`                                                                                    | message detail; needs `confirmDuplicateRisk: true` when the contact may already have it (`uncertain`, or `takenOver` in the detail) |
 | `messages`      | `cancel(id)`                                                                                                              | message detail (status `discarded`)                                                                                                 |
+| `messages`      | `markSent(id)`                                                                                                            | message detail; closes an `uncertain` message as sent, after a look into the provider's console                                     |
 | `templates`     | `render(key, language, variables, channel)`                                                                               | `{ templateId, key, language, channel, approvalStatus, preview, payload, sms? }`, nothing is sent                                   |
+| `templates`     | `define({ key, language, name, channels, message, variables?, category?, submit?, overwrite? })`                          | `{ change: 'created' \| 'updated' \| 'unchanged', template, submissions }`; one template for all channels, see "Set up from code"   |
+| `templates`     | `list({ channel?, status?, search? })`, `get(id)`                                                                         | template DTOs, one per channel and language, with `approvals`                                                                       |
+| `templates`     | `create(input)`, `update(id, patch)`, `remove(id)`                                                                        | a template for one channel; `update` makes it independent of its template for all channels                                          |
+| `templates`     | `submit(id, accountId?)`                                                                                                  | `{ template, submissions }`; without `accountId` wherever the provider doesn't have it yet, with it also again after a rejection    |
+| `templates`     | `sync(accountId)`                                                                                                         | `{ updated, unknown, imported }`; reads the templates of a WhatsApp account from Meta or Twilio                                     |
+| `compositions`  | `list()`, `get(id)`, `create(input)`, `update(id, input)`, `remove(id)`                                                   | the templates for all channels; `update` takes the `version` it is based on                                                         |
+| `accounts`      | `define({ channel, provider, name, config, isDefault?, priority?, limits?, isActive?, loginFrom?, test? })`               | `{ change, account, test }`, see "Set up from code"                                                                                 |
+| `accounts`      | `list()`, `get(id)`, `create(input)`, `update(id, patch)`, `remove(id)`                                                   | accounts without their secrets                                                                                                      |
+| `accounts`      | `test(id)`                                                                                                                | `{ ok, code, info }`; calls the provider and registers the webhook                                                                  |
+| `settings`      | `get()`, `update(patch)`                                                                                                  | all settings; `update` changes only what the patch names                                                                            |
+| `analytics`     | `summary({ from?, to? })`                                                                                                 | numbers per channel, template and day, the last 30 days by default                                                                  |
 | `contacts`      | `upsert(phone, { userId?, locale? })`                                                                                     | contact DTO (phone masked)                                                                                                          |
 | `contacts`      | `grantConsent(contactId, channel, source?)`                                                                               | `undefined`                                                                                                                         |
 | `contacts`      | `revokeConsent(contactId, channel, source?)`                                                                              | `undefined`                                                                                                                         |
+| `contacts`      | `get(contactId)`, `list({ page?, pageSize?, phone? })`                                                                    | contact DTO with consents and blocks; phones masked                                                                                 |
+| `contacts`      | `unblock(contactId, channel)`                                                                                             | contact DTO; lifts the block of a channel                                                                                           |
+| `contacts`      | `export(contactId)`, `erase(contactId)`                                                                                   | everything stored about a person, with full number and texts; `erase` deletes it for good                                           |
 | `telegram`      | `createLink(contactId, accountId?)`                                                                                       | `{ url, token, expiresInMinutes: 30 }`, `url` is `https://t.me/<bot>?start=…`                                                       |
 | `lookup`        | `check(phone, { remote?, hlr?, rcs? })`                                                                                   | lookup result (see below)                                                                                                           |
 | `lookup`        | `capabilities(phone)`                                                                                                     | `{ valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt }`, never paid                                               |
+| `lookup`        | `budget()`                                                                                                                | paid checks used this month and the monthly budget                                                                                  |
 | `inbound`       | `get(id, { revealPhone? })`                                                                                               | inbound DTO with decrypted text (see below)                                                                                         |
 | `inbound`       | `list({ page?, pageSize?, channel?, kind?, contactId?, phone?, replyTo?, processed?, from?, to? }, { revealPhone? })`     | `{ results, pagination }`, newest first                                                                                             |
 | `inbound`       | `markProcessed(id)`                                                                                                       | `{ id, processedAt, alreadyProcessed }`                                                                                             |
@@ -78,6 +94,7 @@ const result = await mg.service('messages').send({
 | `inbound`       | `onMediaScan(async (file) => 'clean' \| 'infected')`                                                                      | registers a virus scanner (per process; register it in every process)                                                               |
 | `conversations` | `history(contactId \| { inboundId }, { limit?, since?, until?, includeMedia? })`                                          | `{ contactId, items, hasMore }`: inbound and outbound in time order (see below)                                                     |
 | `conversations` | `list({ limit?, channel?, unread?, open?, phone? }, { revealPhone? })`                                                    | `{ results: [{ contactId, contact, unread, open, last }], hasMore }`: contacts that wrote, latest activity first                    |
+| `conversations` | `markProcessed(contactId, upTo?)`                                                                                         | `{ processed }`; marks the messages of a contact as done, up to `receivedAt` = `upTo` (default: now)                                |
 | `sandbox`       | `simulateInbound(input)`                                                                                                  | inbound DTO; sandbox mode only (`SANDBOX_ONLY` otherwise)                                                                           |
 | `sandbox`       | `drain({ maxRounds? })`                                                                                                   | runs the send and media workers until nothing is due (sandbox mode only)                                                            |
 | `sandbox`       | `numbers`                                                                                                                 | the magic test numbers                                                                                                              |
@@ -172,6 +189,82 @@ A WhatsApp account has `provider: 'meta'` or `'twilio'`. `send()`, events, answe
 - **Several numbers.** Connect every WhatsApp number whose messages point to MessageGate; the number that was written to decides, not the webhook URL. A deactivated account still receives. Messages to a number that is not connected are ignored with a warning in the log. With a Messaging Service that holds several WhatsApp senders, Twilio picks the sender, so enter the number instead.
 - **Contacts.** Twilio passes on usernames and business-scoped user IDs like Meta, and `STOP` revokes consent for WhatsApp. A marketing stop (`MARKETING_STOPPED`) ends when Meta reports that the contact allows them again, or when you revoke the WhatsApp consent and grant it again. Twilio does not report that somebody allows marketing messages again.
 
+### Set up from code
+
+`accounts.define`, `settings.update` and `templates.define` describe the setup in code. Call them in `bootstrap` of the app (`src/index.js`); the tables exist by then. They can run at every start and in several processes at once: one process does the work, the others wait and find it done. If nothing differs, nothing is written and no provider is called, and templates keep their approval.
+
+```js
+module.exports = {
+  async bootstrap({ strapi }) {
+    const mg = strapi.plugin('magic-messagegate');
+
+    // Credentials come from the environment, never from the repository.
+    if (process.env.TWILIO_AUTH_TOKEN) {
+      const sms = await mg.service('accounts').define({
+        channel: 'sms',
+        provider: 'twilio',
+        name: 'Shop SMS',
+        config: {
+          accountSid: process.env.TWILIO_ACCOUNT_SID,
+          authToken: process.env.TWILIO_AUTH_TOKEN,
+          from: process.env.TWILIO_SMS_NUMBER,
+        },
+      });
+      await mg.service('accounts').define({
+        channel: 'whatsapp',
+        provider: 'twilio',
+        name: 'Shop WhatsApp',
+        loginFrom: sms.account.id, // same Twilio login
+        config: { from: process.env.TWILIO_WHATSAPP_NUMBER },
+      });
+    }
+
+    await mg.service('settings').update({
+      routing: { defaultChain: ['whatsapp', 'sms'] },
+    });
+
+    const { change, submissions } = await mg.service('templates').define({
+      key: 'appointment_reminder',
+      language: 'en',
+      name: 'Appointment reminder',
+      channels: ['whatsapp', 'sms'],
+      message: {
+        text: 'Hello {{first_name}}, your appointment is tomorrow at {{time}}. Does it still suit you?',
+        answers: {
+          kind: 'buttons',
+          options: [
+            { title: 'Yes', payload: 'yes' },
+            { title: 'No', payload: 'no' },
+          ],
+        },
+      },
+      variables: [
+        { name: 'first_name', example: 'Anna' },
+        { name: 'time', example: '14:30' },
+      ],
+      submit: true, // hand it in for approval
+    });
+    for (const { ok, channel, code, reason } of submissions)
+      if (!ok) strapi.log.warn(`Template not submitted on ${channel}: ${reason || code}`);
+  },
+};
+```
+
+- **What identifies a thing.** A template: `key` and `language`. An account: `channel`, `provider` and `name`, so another name connects another account. Nothing is ever deleted because the code no longer names it.
+- **Code wins for what it names.** A field in the call replaces what an admin changed at the next start; a field you leave out stays as it is. `overwrite: false` on a template creates it once and then leaves it to the admins. `undefined` in an account's `config` keeps the stored value, so a missing environment variable never deletes a secret.
+- **`message`** has the fields described under "Messages for all channels". For something only one channel offers, use `templates.create` with that channel.
+- **`submit`** is `true` or a list of account ids. It hands the template in at each provider that doesn't have it yet, and creates RCS cards at Twilio. A refusal is in `submissions` (`{ channel, accountId, ok, code, reason }`) and in the log, and doesn't throw. A rejected or paused template isn't handed in again by itself; change its text or call `templates.submit(id, accountId)`.
+- **`test`** (default `true`) tests an account that is new, changed or failing and registers its webhook. The result is in `test: { ok, code, info }`; a failed test doesn't throw.
+- **Invalid input throws** `CONFIG_INVALID` or `INVALID_REQUEST` with `details.field`. In `bootstrap` that stops Strapi, so call `accounts.define` only when its environment variables are set.
+- **`settings.update`** merges groups such as `routing` or `lookup` one level deep and replaces lists.
+
+| `provider` | `channel`                | `config`                                                                                                                              |
+| ---------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `meta`     | `whatsapp`               | `accessToken`, `phoneNumberId`, `wabaId`, `appSecret`; optional `appId`, `graphVersion`                                               |
+| `telegram` | `telegram`               | `botToken`                                                                                                                            |
+| `seven`    | `sms`                    | `apiKey`, `signingKey`; optional `senderId`                                                                                           |
+| `twilio`   | `sms`, `rcs`, `whatsapp` | `accountSid`, `authToken` (or `loginFrom` next to `config`) and `from` or `messagingServiceSid`; optional `apiKeySid`, `apiKeySecret` |
+
 ### Attachments
 
 | Source        | Fields                          | Checks                                                                                                                                                 |
@@ -242,6 +335,10 @@ Base path `/api/magic-messagegate`. Authenticate with a Strapi API token (`Autho
 | POST   | `/lookup`                   | `{ phone, remote?, hlr?, rcs? }`                                                                                       | `200 { data: lookup result }`                                                                                                     |
 | POST   | `/capabilities`             | `{ phone }`                                                                                                            | `200 { data: { valid, e164, type, active, whatsapp, rcs, telegramLinked, checkedAt } }`                                           |
 | POST   | `/templates/render`         | `{ template, channel, language?, variables? }`                                                                         | `200 { data: { templateId, key, language, channel, approvalStatus, preview, payload, sms? } }`                                    |
+| GET    | `/templates`                | `channel, status, search`                                                                                              | `200 { data: template[] }`                                                                                                        |
+| GET    | `/templates/:id`            | –                                                                                                                      | `200 { data: template }`                                                                                                          |
+| PUT    | `/templates/:key/:language` | `templates.define` input without `key` and `language`                                                                  | `201` (created) or `200` with `{ data: { change, template, submissions } }`                                                       |
+| POST   | `/templates/:id/submit`     | `{ accountId? }`                                                                                                       | `200 { data: { template, submissions } }`                                                                                         |
 | GET    | `/inbound`                  | `page, pageSize, channel, kind, contactId, replyTo, processed, from, to`                                               | `200 { data: { results: inbound DTO[], pagination } }`                                                                            |
 | GET    | `/inbound/:id`              | –                                                                                                                      | `200 { data: inbound DTO }`                                                                                                       |
 | POST   | `/inbound/:id/processed`    | –                                                                                                                      | `200 { data: { id, processedAt, alreadyProcessed } }`                                                                             |
@@ -254,7 +351,9 @@ Base path `/api/magic-messagegate`. Authenticate with a Strapi API token (`Autho
 
 The inbound routes (`/inbound…`, `/conversations…`, `/sandbox/inbound`) return message text and files, so they belong to a separate controller (`inbound-api`): a custom API token only gets them when those permissions are ticked, and send-only tokens cannot read replies. The message log (`GET /messages`, `GET /messages/:id/replies`) returns numbers and texts and is a third controller (`log-api`) for the same reason.
 
-Rate limits (shared across all processes, per token): `rateLimits.sendPerMinute` (600) for `/messages`, `/templates/render` and replies, `rateLimits.lookupPerMinute` (30) for `/lookup` and `/capabilities`, `rateLimits.inboundPerMinute` (300) for the inbound routes and the message log, `rateLimits.downloadPerMinute` (60, per IP) for `/files`. Over the limit: `429` with `Retry-After: 60` and code `RATE_LIMITED`.
+The routes that list, describe and submit templates belong to the controller `template-api`, so a custom token needs those permissions too. A token with full access has them. Accounts and settings have no Content API routes, because they hold credentials; set them in the admin or from server code.
+
+Rate limits (shared across all processes, per token): `rateLimits.sendPerMinute` (600) for `/messages`, `/templates/render` and replies, `rateLimits.templatesPerMinute` (60) for the other `/templates` routes, `rateLimits.lookupPerMinute` (30) for `/lookup` and `/capabilities`, `rateLimits.inboundPerMinute` (300) for the inbound routes and the message log, `rateLimits.downloadPerMinute` (60, per IP) for `/files`. Over the limit: `429` with `Retry-After: 60` and code `RATE_LIMITED`.
 
 ```bash
 curl -X POST https://cms.example.com/api/magic-messagegate/messages \
