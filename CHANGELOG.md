@@ -1,14 +1,18 @@
 # Changelog
 
-## [Unreleased]
+# [1.6.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.5.0...messagegate-v1.6.0) (2026-12-29)
 
-### Summary
+### What's in this release
 
 The inbox now looks and works like a messenger. All conversations are on the left with the last message and the number of unread ones, the open one is a chat on the right: the contact's messages on one side, yours on the other, with ticks for sent, delivered and read.
 
-### Action
+### Do I need to do anything?
 
 Nothing is required, and the database does not change.
+
+### Features
+
+* messenger inbox with one chat per contact ([#59](https://github.com/Schero94/Magic-MessageGate/issues/59)) ([d9b7ab1](https://github.com/Schero94/Magic-MessageGate/commit/d9b7ab12abe889dbb9acec38f53480fe1fe0585c))
 
 ### Added
 
