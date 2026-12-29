@@ -311,6 +311,52 @@ strapi.eventHub.on('messagegate.message.received', async ({ buttonPayload, reply
 
 **Answers by SMS** need an SMS sender that can receive: a phone number, not a name. The number or the exact wording of an answer counts as the answer to the newest question sent to this contact within 72 hours. Everything else stays a normal text, and STOP always opts out.
 
+### Set everything up from code
+
+Accounts, settings and templates can live in your repository instead of the admin. Describe them in `bootstrap`; at every start MessageGate creates what is missing, changes what differs and leaves the rest alone. This also works when several instances start at once.
+
+```js
+// src/index.js
+module.exports = {
+  async bootstrap({ strapi }) {
+    const mg = strapi.plugin('magic-messagegate');
+
+    if (process.env.TELEGRAM_BOT_TOKEN) {
+      await mg.service('accounts').define({
+        channel: 'telegram',
+        provider: 'telegram',
+        name: 'Shop bot',
+        config: { botToken: process.env.TELEGRAM_BOT_TOKEN },
+      });
+    }
+
+    await mg.service('templates').define({
+      key: 'appointment_reminder',
+      language: 'en',
+      name: 'Appointment reminder',
+      channels: ['rcs', 'whatsapp', 'telegram', 'sms'],
+      message: {
+        text: 'Hello {{first_name}}, your appointment is tomorrow at {{time}}. Does it still suit you?',
+        answers: {
+          kind: 'buttons',
+          options: [
+            { title: 'Yes', payload: 'yes' },
+            { title: 'No', payload: 'no' },
+          ],
+        },
+      },
+      variables: [
+        { name: 'first_name', example: 'Anna' },
+        { name: 'time', example: '14:30' },
+      ],
+      submit: true, // hand it in at Meta and Twilio when they don't have it yet
+    });
+  },
+};
+```
+
+New and changed accounts are tested right away, which also registers their webhook. What your code names wins over changes in the admin; with `overwrite: false`, a template is only created once and then belongs to the admins. More services change, submit and sync templates, manage accounts and contacts, and read the analytics. All fields and methods are in [AGENTS.md](https://github.com/Schero94/Magic-MessageGate/blob/main/AGENTS.md#set-up-from-code).
+
 ### Who got what, and who answered
 
 ```js
@@ -345,21 +391,24 @@ curl -X POST https://cms.example.com/api/magic-messagegate/messages \
   -d '{"data":{"to":"+4915123456789","template":"order_shipped","language":"de","variables":{"first_name":"Anna","order_id":"A-10423"},"idempotencyKey":"order-shipped-A-10423"}}'
 ```
 
-| Method | Path                                              | Purpose                                    |
-| ------ | ------------------------------------------------- | ------------------------------------------ |
-| POST   | `/api/magic-messagegate/messages`                 | send (202 new, 200 duplicate)              |
-| GET    | `/api/magic-messagegate/messages/:id`             | status and timeline                        |
-| GET    | `/api/magic-messagegate/messages`                 | the log (separate permission)              |
-| GET    | `/api/magic-messagegate/messages/:id/replies`     | replies with number (separate permission)  |
-| POST   | `/api/magic-messagegate/consent`                  | record or revoke consent                   |
-| POST   | `/api/magic-messagegate/telegram-link`            | create a Telegram link for a phone number  |
-| POST   | `/api/magic-messagegate/lookup`                   | check a number (`hlr: true` for HLR)       |
-| POST   | `/api/magic-messagegate/capabilities`             | free summary: valid, active, WhatsApp, RCS |
-| POST   | `/api/magic-messagegate/templates/render`         | render a template without sending          |
-| GET    | `/api/magic-messagegate/inbound`                  | inbound messages (separate permission)     |
-| GET    | `/api/magic-messagegate/inbound/:id/media`        | an inbound file (or `?as=base64`)          |
-| POST   | `/api/magic-messagegate/inbound/:id/reply`        | answer on the same channel                 |
-| GET    | `/api/magic-messagegate/conversations/:contactId` | inbound and outbound history               |
+| Method | Path                                              | Purpose                                                            |
+| ------ | ------------------------------------------------- | ------------------------------------------------------------------ |
+| POST   | `/api/magic-messagegate/messages`                 | send (202 new, 200 duplicate)                                      |
+| GET    | `/api/magic-messagegate/messages/:id`             | status and timeline                                                |
+| GET    | `/api/magic-messagegate/messages`                 | the log (separate permission)                                      |
+| GET    | `/api/magic-messagegate/messages/:id/replies`     | replies with number (separate permission)                          |
+| POST   | `/api/magic-messagegate/consent`                  | record or revoke consent                                           |
+| POST   | `/api/magic-messagegate/telegram-link`            | create a Telegram link for a phone number                          |
+| POST   | `/api/magic-messagegate/lookup`                   | check a number (`hlr: true` for HLR)                               |
+| POST   | `/api/magic-messagegate/capabilities`             | free summary: valid, active, WhatsApp, RCS                         |
+| POST   | `/api/magic-messagegate/templates/render`         | render a template without sending                                  |
+| GET    | `/api/magic-messagegate/templates`                | templates and their approval (separate permission)                 |
+| PUT    | `/api/magic-messagegate/templates/:key/:language` | create or change a template for all channels (separate permission) |
+| POST   | `/api/magic-messagegate/templates/:id/submit`     | hand a template in for approval (separate permission)              |
+| GET    | `/api/magic-messagegate/inbound`                  | inbound messages (separate permission)                             |
+| GET    | `/api/magic-messagegate/inbound/:id/media`        | an inbound file (or `?as=base64`)                                  |
+| POST   | `/api/magic-messagegate/inbound/:id/reply`        | answer on the same channel                                         |
+| GET    | `/api/magic-messagegate/conversations/:contactId` | inbound and outbound history                                       |
 
 The Content API only accepts API tokens. Users-permissions logins are refused, because these routes act on any phone number. Set `contentApi.allowUsersPermissions: true` only if you add your own checks.
 
@@ -468,6 +517,7 @@ Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allo
 | `contentApi.allowUsersPermissions`        | `false`                   | Let users-permissions logins call the Content API                               |
 | `rateLimits.sendPerMinute`                | `600`                     | Content API sends per API token, shared by all processes                        |
 | `rateLimits.lookupPerMinute`              | `30`                      | Content API lookups per caller                                                  |
+| `rateLimits.templatesPerMinute`           | `60`                      | Content API calls that list, change or submit templates, per token              |
 | `rateLimits.webhookPerMinute`             | `1200`                    | Webhook requests without a valid signature, per account                         |
 | `rateLimits.adminWritePerMinute`          | `60`                      | Admin write actions per admin user                                              |
 | `rateLimits.inboundPerMinute`             | `300`                     | Content API reads of inbound messages and files per token                       |
@@ -511,7 +561,7 @@ Settings → Administration Panel → Roles → Plugins → Magic MessageGate:
 
 Phone numbers in messages and the inbox are masked for roles without **Contacts: read**, and reply texts need **Inbox: read**.
 
-For the Content API, tick the MessageGate actions on the API token. The inbound routes (`inbound-api`) and the message log (`log-api`) are separate actions, so a token that only sends cannot read replies, numbers or texts.
+For the Content API, tick the MessageGate actions on the API token. The inbound routes (`inbound-api`), the message log (`log-api`) and changing templates (`template-api`) are separate actions, so a token that only sends cannot read replies, numbers or texts, and cannot change a template.
 
 ## Consent and privacy
 

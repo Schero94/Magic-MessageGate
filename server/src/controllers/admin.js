@@ -16,7 +16,6 @@ const { actionId } = require('../permissions');
 
 const id = z.string().regex(/^[a-z0-9]{6,32}$/);
 const channel = z.enum(['whatsapp', 'rcs', 'telegram', 'sms']);
-const { checkUrl } = require('../utils/url-guard');
 const { DEFAULT_VERSION: META_DEFAULT_VERSION } = require('../adapters/meta');
 /** Inline display in the admin only for these types; everything else downloads. */
 const INLINE = new Set([
@@ -423,11 +422,7 @@ module.exports = ({ strapi }) => {
         .object({ settings: z.record(z.string(), z.unknown()), revision: z.number().int().min(0) })
         .strict()
         .parse(ctx.request.body || {});
-      const hook = body.settings?.outgoingWebhook;
-      if (hook && typeof hook === 'object' && hook.url && !core().ctx.config.outgoingWebhooks.allowPrivateHosts) {
-        if (!checkUrl(hook.url).ok) throw new MessageGateError('WEBHOOK_URL_INVALID');
-      }
-      return core().settings.save(body.settings, body.revision);
+      return core().asCode.saveSettings(body.settings, body.revision);
     }),
     // The signing secret is shown once; POST keeps it out of caches and logs.
     rotateWebhookSecret: write(() => core().hooksOut.rotateSecret()),

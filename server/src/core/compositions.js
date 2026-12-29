@@ -12,6 +12,7 @@
  * A template that somebody edits on its own is detached (templates.update)
  * and is then left alone, until it is replaced on purpose.
  */
+const { isDeepStrictEqual } = require('node:util');
 const { z } = require('zod');
 const { T } = require('../store/schema');
 const { affected } = require('../store/coordination');
@@ -146,10 +147,11 @@ function createCompositions(ctx, deps) {
 
   /**
    * @param {{key: string, language: string}} entry
+   * @param {import('knex').Knex} [db]
    * @returns {Promise<Map<string, object>>} Template rows by channel.
    */
-  async function siblings({ key, language }) {
-    const rows = await ctx.knex(T.templates).where({ key, language });
+  async function siblings({ key, language }, db = ctx.knex) {
+    const rows = await db(T.templates).where({ key, language });
     return new Map(rows.map((row) => [row.channel, row]));
   }
 
@@ -206,27 +208,31 @@ function createCompositions(ctx, deps) {
   }
 
   /**
-   * Writes the templates of a saved message. Runs completely on every save,
-   * so a save that was interrupted is repaired by the next one.
+   * Writes the templates of a message, in the transaction that saves the
+   * message: a save that is interrupted leaves nothing behind.
    *
-   * @param {object} row - Stored message.
+   * @param {import('knex').Knex.Transaction} db
+   * @param {object} row - The message; before the change when it existed already.
    * @param {Map<string, object>} compiled - Templates by channel.
    * @param {string[]} replace - Channels whose independent template is overwritten.
    * @returns {Promise<void>}
    */
-  async function sync(row, compiled, replace) {
-    const own = { compositionId: row.document_id };
-    const existing = await siblings(row);
+  async function sync(db, row, compiled, replace) {
+    const own = { compositionId: row.document_id, db };
+    const existing = await siblings(row, db);
+    const before = row.is_active ? row.channels.split(',') : [];
     for (const channel of CHANNEL_ORDER) {
       const template = existing.get(channel);
       const linked = template?.composition_id === row.document_id;
       const wanted = compiled.get(channel);
       if (wanted && !template) await deps.templates.create(wanted, own);
       else if (wanted && (linked || replace.includes(channel))) {
-        const { name, category, parameterFormat, content, variables, isActive } = wanted;
+        const { name, category, parameterFormat, content, variables } = wanted;
+        // A channel that was switched off on its own stays off.
+        const off = linked && before.includes(channel) && !template.is_active;
         await deps.templates.update(
           template.document_id,
-          { name, category, parameterFormat, content, variables, isActive },
+          { name, category, parameterFormat, content, variables, isActive: wanted.isActive && !off },
           own
         );
       } else if (!wanted && linked && template.is_active)
@@ -237,14 +243,69 @@ function createCompositions(ctx, deps) {
   /**
    * @param {object} input
    * @returns {{replace: string[], version: number|undefined, rest: object}}
+   * @throws {MessageGateError} CONFIG_INVALID
    */
   function options(input) {
-    const { replace, version, ...rest } = input && typeof input === 'object' ? input : {};
+    const { replace = [], version, ...rest } = input && typeof input === 'object' ? input : {};
+    if (!Array.isArray(replace) || !replace.every((channel) => CHANNEL_ORDER.includes(channel)))
+      throw new MessageGateError('CONFIG_INVALID', undefined, { field: 'replace' });
     return {
-      replace: Array.isArray(replace) ? replace.filter((channel) => CHANNEL_ORDER.includes(channel)) : [],
+      replace,
       version: Number.isInteger(version) ? version : undefined,
       rest,
     };
+  }
+
+  /** Fields the schema does not know, so that a typo is an error instead of being ignored. */
+  const unknownOf = (input) =>
+    Object.fromEntries(Object.entries(input).filter(([name]) => !(name in compositionSchema.shape)));
+
+  /**
+   * A stored message with changes. Key and language stay as they are:
+   * messages in the log and the code of the app refer to them.
+   *
+   * @param {object} current - DTO.
+   * @param {object} changes
+   * @returns {object} Input for `check`.
+   */
+  const merged = (current, changes) => ({
+    key: current.key,
+    language: current.language,
+    name: changes.name ?? current.name,
+    category: changes.category ?? current.category,
+    message: changes.message ?? current.message,
+    variables: changes.variables ?? current.variables,
+    channels: changes.channels ?? current.channels,
+    isActive: changes.isActive ?? current.isActive,
+  });
+
+  /**
+   * One attempt of `define`.
+   *
+   * @param {object} input
+   * @param {boolean} overwrite
+   * @returns {Promise<{change: 'created'|'updated'|'unchanged', template: object}>}
+   * @throws {MessageGateError} CONFIG_INVALID, STATE_CHANGED
+   */
+  async function defineOnce(input, overwrite) {
+    const { replace, rest } = options(input);
+    const { key, language } = rest;
+    const known = typeof key === 'string' && typeof language === 'string';
+    const row = known ? await ctx.knex(T.compositions).where({ key, language }).first() : null;
+    if (!row) return { change: 'created', template: await api.create({ ...rest, replace }) };
+    const current = await api.get(row.document_id);
+    if (!overwrite) return { change: 'unchanged', template: current };
+    const { data, variables } = check({ ...merged(current, rest), ...unknownOf(rest) });
+    const stored = ({ name, category, message, channels, isActive }, vars) =>
+      JSON.parse(JSON.stringify({ name, category, message, channels, isActive, vars }));
+    const complete = current.channels.every((channel) => {
+      const template = current.templates[channel];
+      return template && (template.linked || !replace.includes(channel));
+    });
+    if (complete && isDeepStrictEqual(stored(data, variables), stored(current, current.variables)))
+      return { change: 'unchanged', template: current };
+    const template = await api.update(current.id, { ...rest, replace, version: current.version });
+    return { change: 'updated', template };
   }
 
   const api = {
@@ -309,22 +370,42 @@ function createCompositions(ctx, deps) {
         created_at: now,
         updated_at: now,
       };
-      try {
-        await ctx.knex(T.compositions).insert(row);
-      } catch {
-        throw new MessageGateError('CONFIG_INVALID', 'A message with this key and language exists', {
-          field: 'key',
-          reason: 'exists',
-        });
-      }
-      await sync(row, compiled, replace);
+      await ctx.knex.transaction(async (trx) => {
+        try {
+          await trx(T.compositions).insert(row);
+        } catch {
+          throw new MessageGateError('CONFIG_INVALID', 'A message with this key and language exists', {
+            field: 'key',
+            reason: 'exists',
+          });
+        }
+        await sync(trx, row, compiled, replace);
+      });
       return api.get(row.document_id);
     },
 
     /**
-     * Key and language stay as they are: messages in the log and the code of
-     * the app refer to them.
+     * Creates the message with this key and language, or changes it where it
+     * differs from the input. What the input leaves out stays as it is.
      *
+     * @param {object} input - As in `create`.
+     * @param {{overwrite?: boolean}} [settings] - `overwrite: false` never changes an existing message.
+     * @returns {Promise<{change: 'created'|'updated'|'unchanged', template: object}>}
+     * @throws {MessageGateError} CONFIG_INVALID, STATE_CHANGED
+     */
+    async define(input, { overwrite = true } = {}) {
+      for (let i = 0; ; i += 1) {
+        try {
+          return await defineOnce(input, overwrite);
+        } catch (error) {
+          // Somebody saved or created the message between our read and our write.
+          const meanwhile = error?.code === 'STATE_CHANGED' || error?.details?.reason === 'exists';
+          if (!meanwhile || i >= 4) throw error;
+        }
+      }
+    },
+
+    /**
      * @param {string} documentId
      * @param {object} input - As in `create`, plus the `version` that was edited.
      * @returns {Promise<object>} DTO
@@ -335,32 +416,24 @@ function createCompositions(ctx, deps) {
       if (!row) throw new MessageGateError('NOT_FOUND');
       const { replace, version, rest } = options(input);
       const current = toDto(row, new Map());
-      const { data, compiled, variables } = check({
-        key: row.key,
-        language: row.language,
-        name: rest.name ?? current.name,
-        category: rest.category ?? current.category,
-        message: rest.message ?? current.message,
-        variables: rest.variables ?? current.variables,
-        channels: rest.channels ?? current.channels,
-        isActive: rest.isActive ?? current.isActive,
-      });
+      const { data, compiled, variables } = check(merged(current, rest));
       await checkReplace(row, replace);
-      const saved = await ctx
-        .knex(T.compositions)
-        .where({ id: row.id, version: version ?? row.version })
-        .update({
-          name: data.name,
-          category: data.category,
-          message: JSON.stringify(data.message),
-          variables: JSON.stringify(variables),
-          channels: data.channels.join(','),
-          is_active: data.isActive,
-          version: Number(row.version) + 1,
-          updated_at: ctx.now(),
-        });
-      if (affected(saved) !== 1) throw new MessageGateError('STATE_CHANGED');
-      await sync(row, compiled, replace);
+      await ctx.knex.transaction(async (trx) => {
+        const saved = await trx(T.compositions)
+          .where({ id: row.id, version: version ?? row.version })
+          .update({
+            name: data.name,
+            category: data.category,
+            message: JSON.stringify(data.message),
+            variables: JSON.stringify(variables),
+            channels: data.channels.join(','),
+            is_active: data.isActive,
+            version: Number(row.version) + 1,
+            updated_at: ctx.now(),
+          });
+        if (affected(saved) !== 1) throw new MessageGateError('STATE_CHANGED');
+        await sync(trx, row, compiled, replace);
+      });
       return api.get(documentId);
     },
 

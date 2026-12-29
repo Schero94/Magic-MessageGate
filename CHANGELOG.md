@@ -8,6 +8,8 @@ Write a message once and send it on every channel. A template can now have answe
 
 WhatsApp now also works through Twilio, without a Meta app. Meta's Cloud API stays as it is, and you can connect both.
 
+Accounts, settings and templates can now also come from your code instead of the admin.
+
 ### Action
 
 The database updates itself on the first start. With several Strapi instances, start one first and the others after it.
@@ -26,6 +28,9 @@ The database updates itself on the first start. With several Strapi instances, s
 * **RCS:** up to 11 buttons on a card instead of 4.
 * **WhatsApp through Twilio.** Choose **WhatsApp with Twilio** under **Accounts → Connect a channel**. If Twilio already sends your SMS or RCS, only the WhatsApp number is needed. Templates, buttons, lists, files, replies, delivery and read receipts work as with Meta, and your code stays the same.
 * **Two providers for WhatsApp.** Each keeps its own copy of a template, so submit it once for each; the editor shows both states. If the first account can't send, the other one does.
+* **Set up from code.** Describe accounts, settings and templates in `bootstrap` with `accounts.define`, `settings.update` and `templates.define`. MessageGate creates what is missing, changes what differs and leaves the rest alone, also when several instances start at once.
+* **More services for your code:** create, change, submit and sync templates, manage accounts, read analytics, export or erase a contact, lift a block and mark a conversation as done.
+* **Templates over the Content API:** list them, create or change one with `PUT /templates/:key/:language`, and submit it for approval. Custom API tokens need the new `template-api` permissions; tokens with full access can use these routes right away.
 * For your code: templates have `approvals` with the state at each provider, and `messagegate.template.status-changed` carries `provider: 'twilio'` for a copy at Twilio.
 * **Files without text.** `attachment` no longer needs a `text`. WhatsApp through Twilio can't show text next to a PDF or a video: send the two one after the other. Together they go through Meta or the next channel, or the message is refused, so that no text gets lost.
 * **Next channel without a delivery report** (Settings, off by default). If RCS or WhatsApp accept a message but report no delivery in time, the next channel follows. The contact can then get the message twice, for example when the phone was only off. `fallbackAfterMinutes` sets the time for a single message.
@@ -42,6 +47,9 @@ The database updates itself on the first start. With several Strapi instances, s
 
 ### Fixed
 
+* Changing one field of an account reset the others: editing it in the admin set its priority and its limits back, among them the 20 messages per second of a WhatsApp Business App number.
+* Settings with a value this version doesn't know, for example after going back to an older version, fell back to the defaults altogether. Now only that value does.
+* After new credentials for an account, its status showed the last test of the old ones.
 * **Retry** on a failed message asks first when another channel took over. Before, the contact could get the message twice. In code, `messages.retry()` then needs `confirmDuplicateRisk: true`.
 * When a channel could not show a message, for example because a value was missing or the text was too long, the remaining channels were not tried.
 * A delivery report that arrived before the provider had answered the send request was lost, so the message stayed on "sent". When "delivered" and "read" arrived at the same moment, one of them could be lost.

@@ -6,6 +6,7 @@
  * and never leave the server; DTOs only show which secrets are set.
  */
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { z } = require('zod');
 const { T } = require('../store/schema');
 const { PROVIDERS_BY_CHANNEL } = require('../adapters');
@@ -168,11 +169,26 @@ const baseSchema = z
   .strict();
 
 /**
- * @param {import('./context').CoreContext} ctx
+ * What can change once an account exists. The defaults are for new accounts
+ * only: zod also fills them in for fields a change leaves out.
  */
+const patchSchema = z
+  .object(
+    Object.fromEntries(
+      ['name', 'isActive', 'isDefault', 'priority', 'limits', 'config'].map((key) => {
+        const field = baseSchema.shape[key];
+        return [key, (field instanceof z.ZodDefault ? field.unwrap() : field).optional()];
+      })
+    )
+  )
+  .strict();
+
 /** Throughput of a WhatsApp Business App number that also uses the Cloud API (coexistence). */
 const COEXISTENCE_PER_SECOND = 20;
 
+/**
+ * @param {import('./context').CoreContext} ctx
+ */
 function createAccounts(ctx) {
   // An unreadable config (changed encryption key) reads as empty: the account
   // shows its secrets as unset and must be re-entered.
@@ -276,7 +292,7 @@ function createAccounts(ctx) {
       return { status, webhook, ...(status.startsWith('ONLINE') ? {} : { code: 'WHATSAPP_SENDER_OFFLINE' }) };
     };
     const sender = await check();
-    await saveWebhookState(row.id, { sender });
+    await saveWebhookState(row.id, { sender, url: target });
     return sender;
   }
 
@@ -488,7 +504,50 @@ function createAccounts(ctx) {
   }
 
   /**
-   * Validates provider config; keeps stored secrets for omitted or masked values.
+   * Whether the provider has the current webhook address, as far as
+   * MessageGate enters it (Telegram, seven.io, WhatsApp numbers at Twilio).
+   * Also true when there is nothing to enter: another provider, an address
+   * the provider cannot reach, or hooks an admin removed.
+   *
+   * @param {object} row
+   * @returns {boolean}
+   */
+  function webhookReady(row) {
+    const target = webhookUrl(row);
+    if (!target?.startsWith('https:')) return true;
+    const state = parseJson(row.webhook_state, null) || {};
+    if (row.provider === 'telegram') return state.url === target;
+    if (!checkUrl(target).ok) return true;
+    if (row.provider === 'seven')
+      return state.status === 'removed' || (state.status === 'registered' && state.targetUrl === target);
+    return !isTwilioWhatsapp(row) || (state.url === target && state.sender?.webhook !== 'none');
+  }
+
+  /**
+   * A definition as `update` would store it, so that it can be compared.
+   *
+   * @param {object} row
+   * @param {object} given - Definition without channel, provider and name.
+   * @param {object} login - Login of another Twilio account.
+   * @returns {object} Patch
+   */
+  function patchOf(row, given, login) {
+    const patch = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
+    if (!given.config && !Object.keys(login).length) return patch;
+    const config = { ...login, ...given.config };
+    const before = decrypt(row);
+    // The two senders are alternatives: naming one takes the place of the other.
+    const senders = row.provider === 'twilio' ? ['from', 'messagingServiceSid'] : [];
+    const named = senders.filter((key) => config[key]);
+    if (named.length === 1) for (const key of senders) if (!config[key]) config[key] = null;
+    // Telegram tells the name of a bot; what somebody typed never replaces it.
+    if (before.botUsername && [undefined, before.botToken].includes(config.botToken)) delete config.botUsername;
+    return { ...patch, config };
+  }
+
+  /**
+   * Validates provider config; keeps stored secrets for omitted or masked
+   * values. `null` removes a value, except one MessageGate generates.
    *
    * @param {string} provider
    * @param {object} incoming
@@ -499,7 +558,11 @@ function createAccounts(ctx) {
     const spec = PROVIDER_CONFIG[provider];
     const merged = { ...previous };
     for (const [key, value] of Object.entries(incoming || {})) {
-      if (value === undefined || value === null) continue;
+      if (value === undefined) continue;
+      if (value === null) {
+        if (!spec.generated[key]) delete merged[key];
+        continue;
+      }
       if (spec.secretKeys.includes(key) && (value === '' || /^\*+$/.test(String(value)))) continue;
       merged[key] = typeof value === 'string' ? value.trim() : value;
     }
@@ -553,6 +616,7 @@ function createAccounts(ctx) {
     receivesPolls,
     PROVIDER_CONFIG,
     toDto,
+    webhookReady,
 
     /**
      * @returns {Promise<object[]>}
@@ -686,10 +750,7 @@ function createAccounts(ctx) {
     async update(documentId, patch) {
       const row = await api.getRow(documentId);
       if (!row) throw new MessageGateError('NOT_FOUND');
-      const partial = baseSchema
-        .partial()
-        .omit({ channel: true, provider: true, loginFrom: true })
-        .safeParse(patch || {});
+      const partial = patchSchema.safeParse(patch || {});
       if (!partial.success) {
         throw new MessageGateError('CONFIG_INVALID', undefined, {
           field: String(partial.error.issues[0].path[0] ?? ''),
@@ -707,6 +768,13 @@ function createAccounts(ctx) {
         const config = buildConfig(row.provider, data.config, decrypt(row));
         checkSender(row.channel, row.provider, config);
         update.config_sealed = seal(config, PURPOSE, ctx.encryptionKey);
+        const before = decrypt(row);
+        // The last test says nothing about other credentials.
+        if (!isDeepStrictEqual(config, before))
+          Object.assign(update, { health_status: 'unknown', health_code: null, health_at: null });
+        // seven.io keeps its state: it lists the hooks to remove later.
+        const moved = ['botToken', 'accountSid', 'from', 'messagingServiceSid'].some((k) => config[k] !== before[k]);
+        if (moved && row.provider !== 'seven') update.webhook_state = null;
       }
       await ctx.knex.transaction(async (trx) => {
         if (data.isDefault)
@@ -714,6 +782,35 @@ function createAccounts(ctx) {
         await trx(T.accounts).where('id', row.id).update(update);
       });
       return toDto(await api.getRow(documentId));
+    },
+
+    /**
+     * Creates the account with this channel, provider and name, or changes it
+     * where it differs from the input. What the input leaves out stays as it is.
+     *
+     * @param {object} input - As in `create`.
+     * @returns {Promise<{change: 'created'|'updated'|'unchanged', account: object}>} DTO without secrets.
+     * @throws {MessageGateError} CONFIG_INVALID
+     */
+    async define(input) {
+      const { channel, provider, name, loginFrom, ...given } = input || {};
+      const known = [channel, provider, name].every((value) => typeof value === 'string');
+      const row = known
+        ? await ctx.knex(T.accounts).where({ channel, provider, name: name.trim() }).orderBy('id').first()
+        : null;
+      if (!row) return { change: 'created', account: await api.create(input) };
+      const patch = patchOf(row, given, await loginOf(provider, loginFrom));
+      const parsed = patchSchema.safeParse(patch);
+      const before = { ...toDto(row), config: decrypt(row) };
+      const after = parsed.success && {
+        ...parsed.data,
+        ...(patch.config ? { config: buildConfig(provider, patch.config, before.config) } : {}),
+        ...(patch.limits ? { limits: JSON.parse(JSON.stringify(parsed.data.limits)) } : {}),
+      };
+      // What does not pass the schema is refused by `update`.
+      if (after && Object.entries(after).every(([key, value]) => isDeepStrictEqual(value, before[key])))
+        return { change: 'unchanged', account: toDto(row) };
+      return { change: 'updated', account: await api.update(row.document_id, patch) };
     },
 
     /**
@@ -909,7 +1006,9 @@ function createAccounts(ctx) {
           await ctx
             .knex(T.accounts)
             .where('id', row.id)
-            .update({ webhook_state: JSON.stringify({ updates: hook.updates || [], at: ctx.now() }) });
+            .update({
+              webhook_state: JSON.stringify({ updates: hook.updates || [], url: webhookUrl(row), at: ctx.now() }),
+            });
         }
         if (result.info.username && result.info.username !== config.botUsername) {
           await ctx

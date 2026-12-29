@@ -178,10 +178,35 @@ function withDefaults(value) {
 }
 
 /**
+ * Keeps every stored value that is still valid. One value this version does
+ * not know, for example after a downgrade, must not reset all the others.
+ *
+ * @param {object} merged - Stored settings with the defaults filled in.
+ * @returns {object}
+ */
+function salvage(merged) {
+  const pick = (schema, value, fallback) => {
+    const parsed = schema.safeParse(value);
+    return parsed.success ? parsed.data : structuredClone(fallback);
+  };
+  return Object.fromEntries(
+    Object.entries(settingsSchema.shape).map(([key, schema]) => {
+      if (!schema.shape) return [key, pick(schema, merged[key], DEFAULTS[key])];
+      const group = Object.entries(schema.shape).map(([name, field]) => [
+        name,
+        pick(field, merged[key]?.[name], DEFAULTS[key][name]),
+      ]);
+      return [key, Object.fromEntries(group)];
+    })
+  );
+}
+
+/**
  * @param {import('./context').CoreContext} ctx
  */
 function createSettings(ctx) {
   let cache = null;
+  let warned = false;
 
   /**
    * @returns {Promise<{value: object, revision: number}>}
@@ -198,7 +223,13 @@ function createSettings(ctx) {
       merged.retention = { ...merged.retention, receiptDays: MIN_RECEIPT_DAYS };
     }
     const parsed = settingsSchema.safeParse(merged);
-    return { value: parsed.success ? parsed.data : structuredClone(DEFAULTS), revision: Number(row.revision) };
+    if (!parsed.success && !warned) {
+      warned = true;
+      ctx.log.warn(
+        `[magic-messagegate] stored settings contain a value this version does not know (${parsed.error.issues[0].path.join('.') || 'unknown field'}); the others stay in use`
+      );
+    }
+    return { value: parsed.success ? parsed.data : salvage(merged), revision: Number(row.revision) };
   }
 
   /**
@@ -221,7 +252,11 @@ function createSettings(ctx) {
       entry.id ? value.routing.rules.find((rule) => rule.id === entry.id)?.chain : value.routing.defaultChain;
     for (const entry of chains) {
       if (String(stored(entry)) !== String(entry.chain))
-        throw new MessageGateError('CONFIG_INVALID', undefined, { path: entry.path, reason: 'sms-last' });
+        throw new MessageGateError('CONFIG_INVALID', undefined, {
+          field: entry.path,
+          path: entry.path,
+          reason: 'sms-last',
+        });
     }
   }
 
@@ -262,7 +297,9 @@ function createSettings(ctx) {
       const parsed = settingsSchema.safeParse(withDefaults(input));
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
-        throw new MessageGateError('CONFIG_INVALID', undefined, { path: issue.path.join('.').slice(0, 120) });
+        // An unknown setting is named in `keys`, not in the path.
+        const path = [...issue.path, ...(issue.keys?.slice(0, 1) ?? [])].join('.').slice(0, 120);
+        throw new MessageGateError('CONFIG_INVALID', undefined, { field: path, path });
       }
       await checkOrder(parsed.data.routing);
       const text = JSON.stringify(parsed.data);
