@@ -8,6 +8,8 @@ const { createContext } = require('./context');
 const { createSettings } = require('./settings');
 const { createAccounts } = require('./accounts');
 const { createTemplates } = require('./templates');
+const { createTwilioTemplates } = require('./twilio-templates');
+const { createWindowContents } = require('./window-contents');
 const { createContacts } = require('./contacts');
 const { createOutbox } = require('./outbox');
 const { createSender } = require('./sender');
@@ -47,10 +49,20 @@ function createCore(input) {
   const accounts = createAccounts(ctx);
   const attachments = createAttachments(ctx);
   const templates = createTemplates(ctx, { accounts, attachments });
+  const twilioTemplates = createTwilioTemplates(ctx, { accounts, templates, attachments });
   const contacts = createContacts(ctx);
-  const outbox = createOutbox(ctx, { accounts, contacts });
+  const outbox = createOutbox(ctx, { accounts, contacts, windowContents: createWindowContents(ctx) });
   const lookup = createLookup(ctx, { settings, accounts, contacts });
-  const sender = createSender(ctx, { settings, accounts, templates, contacts, outbox, lookup, attachments });
+  const sender = createSender(ctx, {
+    settings,
+    accounts,
+    templates,
+    twilioTemplates,
+    contacts,
+    outbox,
+    lookup,
+    attachments,
+  });
   outbox.setFailureHandler((row, code) => sender.onFailure(row, code));
   const inbound = createInbound(ctx, { settings, accounts, contacts, attachments });
   const answers = createAnswers(ctx, { settings, contacts, outbox });
@@ -176,6 +188,37 @@ function createCore(input) {
   }
 
   /**
+   * Hands a template to the provider of an account: WhatsApp to Meta, either
+   * directly or through Twilio, an RCS card to Twilio.
+   *
+   * @param {string} documentId
+   * @param {string} accountId - Account document id.
+   * @returns {Promise<object>} Template DTO
+   * @throws {MessageGateError} NOT_FOUND, NO_ACCOUNT, CONFIG_INVALID, PROVIDER_ERROR
+   */
+  async function submitTemplate(documentId, accountId) {
+    const row = await templates.getRow(documentId);
+    if (row?.channel === 'rcs') return templates.submitToTwilio(documentId, accountId);
+    const account = await accounts.getRow(accountId);
+    if (row?.channel === 'whatsapp' && account?.provider === 'twilio' && account.channel === 'whatsapp')
+      return twilioTemplates.submit(documentId, account);
+    return templates.submitToMeta(documentId, accountId);
+  }
+
+  /**
+   * Reads the templates of a WhatsApp account from its provider.
+   *
+   * @param {string} accountId - Account document id.
+   * @returns {Promise<{updated: number, unknown: number, imported: number}>}
+   * @throws {MessageGateError} NO_ACCOUNT, PROVIDER_ERROR
+   */
+  async function syncTemplates(accountId) {
+    const account = await accounts.getRow(accountId);
+    if (account?.provider === 'twilio' && account.channel === 'whatsapp') return twilioTemplates.sync(account);
+    return templates.syncFromMeta(accountId);
+  }
+
+  /**
    * GDPR export of a contact including inbound messages (decrypted).
    *
    * @param {string} documentId
@@ -207,6 +250,9 @@ function createCore(input) {
     settings,
     accounts,
     templates,
+    twilioTemplates,
+    submitTemplate,
+    syncTemplates,
     compositions,
     contacts,
     outbox,

@@ -56,7 +56,7 @@ const TELEGRAM_PER_CHAT_PER_SECOND = 1;
 
 /**
  * @param {import('./context').CoreContext} ctx
- * @param {{accounts: object, contacts: object}} deps
+ * @param {{accounts: object, contacts: object, windowContents: object}} deps
  */
 function createOutbox(ctx, deps) {
   /**
@@ -240,6 +240,38 @@ function createOutbox(ctx, deps) {
     return deps.accounts.forChannel(row.channel);
   }
 
+  /**
+   * @param {object} row
+   * @param {object} account
+   * @param {object} payload
+   * @returns {string|null} Why this account cannot send the message.
+   */
+  const refusal = (row, account, payload) =>
+    row.channel === 'whatsapp'
+      ? (ctx.adapter(account.provider).refuses?.(deps.accounts.configOf(account), payload) ?? null)
+      : null;
+
+  /**
+   * Sends buttons, a link or a list through Twilio, which needs a Content
+   * resource for them. One that was deleted at Twilio is made again once.
+   *
+   * @param {object} config
+   * @param {object} payload
+   * @param {(payload: object) => Promise<object>} send
+   * @returns {Promise<object>} Send result.
+   */
+  async function sendWindowContent(config, payload, send) {
+    let result = null;
+    for (let i = 0; i < 2; i += 1) {
+      const prepared = await deps.windowContents.prepare(config, payload);
+      if (prepared.failed) return prepared.failed;
+      result = await send(prepared.payload);
+      if (result.code !== 'TWILIO_21655') break;
+      await deps.windowContents.forget(config, prepared.shape, prepared.payload.contentSid);
+    }
+    return result;
+  }
+
   /** @param {object} row @returns {boolean} The chain has another channel. */
   const hasNext = (row) => parseJson(row.chain, []).length > 0 && !row.advanced_at;
 
@@ -356,14 +388,22 @@ function createOutbox(ctx, deps) {
       }
       return 'expired';
     }
-    const accounts = await accountsFor(row);
-    if (!accounts.length) {
+    const connected = await accountsFor(row);
+    if (!connected.length) {
       await fail(row, 'NO_ACCOUNT');
       return 'failed';
     }
     const sealed = tryOpen(row.payload_sealed, PAYLOAD, ctx.encryptionKey);
     if (!sealed) {
       await fail(row, row.payload_sealed ? 'PAYLOAD_UNREADABLE' : 'PAYLOAD_PURGED');
+      return 'failed';
+    }
+    // WhatsApp runs through Meta and Twilio, and a template is approved at
+    // each of them separately: only accounts that can carry this one count.
+    const refusals = connected.map((account) => refusal(row, account, sealed.payload));
+    const accounts = connected.filter((_, i) => !refusals[i]);
+    if (!accounts.length) {
+      await fail(row, refusals[0]);
       return 'failed';
     }
 
@@ -409,11 +449,11 @@ function createOutbox(ctx, deps) {
         account.provider === 'twilio' && ctx.publicUrl
           ? `${ctx.apiBase}/webhooks/twilio/${account.webhook_path}`
           : undefined;
-      try {
-        result = await adapter.send({
+      const send = (payload) =>
+        adapter.send({
           config,
           to: sealed.to,
-          payload: sealed.payload,
+          payload,
           channel: row.channel,
           messageId: row.document_id,
           notAfter: Number(row.not_after),
@@ -422,6 +462,11 @@ function createOutbox(ctx, deps) {
           settings,
           fetchImpl: ctx.fetchImpl,
         });
+      try {
+        result =
+          row.channel === 'whatsapp' && adapter.needsContent?.(sealed.payload)
+            ? await sendWindowContent(config, sealed.payload, send)
+            : await send(sealed.payload);
       } catch (error) {
         result = {
           outcome: 'ambiguous',

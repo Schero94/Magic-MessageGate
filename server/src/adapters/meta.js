@@ -315,6 +315,16 @@ module.exports = {
   classify,
 
   /**
+   * Why this account cannot send a WhatsApp payload, or null when it can.
+   *
+   * @param {object} _config
+   * @param {{kind: string, meta?: boolean}} payload - `meta: false`: only another provider approved the template
+   * @returns {string|null} Reason code.
+   */
+  refuses: (_config, payload) =>
+    payload.kind === 'template' && payload.meta === false ? 'TEMPLATE_NOT_APPROVED' : null,
+
+  /**
    * Sends one message.
    *
    * @param {{config: object, to: string, payload: object, settings?: object, fetchImpl?: Function}} input

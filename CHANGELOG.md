@@ -6,6 +6,8 @@
 
 Write a message once and send it on every channel. A template can now have answer buttons, a list, a question, links, a call button and a code to copy, and each channel shows it in its own form: a rich card on RCS, a template with buttons on WhatsApp, buttons or a real poll on Telegram, numbered answers by SMS. MessageGate tries RCS, WhatsApp, Telegram and SMS in this order until one reaches the contact, and every answer arrives in the same form.
 
+WhatsApp now also works through Twilio, without a Meta app. Meta's Cloud API stays as it is, and you can connect both.
+
 ### Action
 
 The database updates itself on the first start. With several Strapi instances, start one first and the others after it.
@@ -13,6 +15,7 @@ The database updates itself on the first start. With several Strapi instances, s
 * **Channel order.** If you never saved the settings, automatic messages now go RCS → WhatsApp → Telegram → SMS instead of WhatsApp → RCS → SMS. This only matters for templates that exist on several of these channels, with a connected account and consent. To keep the old order, move WhatsApp to the top in **Settings** and save. An order you saved stays as it is.
 * **Telegram votes.** Run **Test connection** once on each connected bot. Until then, MessageGate sends questions with buttons, because Telegram would not report the votes.
 * **Load.** Each process now sends up to 10 messages at once instead of 2, and keeps going until none is left. If your server or database is small, set `worker.batchSize: 10` and `worker.concurrency: 2` in `config/plugins.js` for the old values.
+* **WhatsApp through Twilio.** If you ever go back to an older version, deactivate this account first. Older versions don't know it and would send its messages as SMS.
 
 ### Added
 
@@ -21,6 +24,9 @@ The database updates itself on the first start. With several Strapi instances, s
 * **Telegram:** polls whose votes are assigned to the contact, buttons with links and codes to copy, and templates with a photo or a PDF.
 * **WhatsApp:** call buttons in templates, a fixed code in the copy button, and lists and link buttons within 24 hours of a message from the contact.
 * **RCS:** up to 11 buttons on a card instead of 4.
+* **WhatsApp through Twilio.** Choose **WhatsApp with Twilio** under **Accounts → Connect a channel**. If Twilio already sends your SMS or RCS, only the WhatsApp number is needed. Templates, buttons, lists, files, replies, delivery and read receipts work as with Meta, and your code stays the same.
+* **Two providers for WhatsApp.** Each keeps its own copy of a template, so submit it once for each; the editor shows both states. If the first account can't send, the other one does.
+* For your code: templates have `approvals` with the state at each provider, and `messagegate.template.status-changed` carries `provider: 'twilio'` for a copy at Twilio.
 * **Next channel without a delivery report** (Settings, off by default). If RCS or WhatsApp accept a message but report no delivery in time, the next channel follows. The contact can then get the message twice, for example when the phone was only off. `fallbackAfterMinutes` sets the time for a single message.
 * The message details list the channels that were skipped, with the reason, and when the next channel takes over. When no channel is left, they say so.
 * The settings explain for each channel what is known before sending and what only the attempt shows.
@@ -28,6 +34,7 @@ The database updates itself on the first start. With several Strapi instances, s
 
 ### Changed
 
+* A second account on a channel no longer becomes the default when you connect it. Before, it took over the channel.
 * SMS has to be the last channel in a new or changed order. If a saved order has SMS earlier, it keeps working, and the settings offer to move it.
 * Defaults: `worker.batchSize` 25 (before 10), `worker.concurrency` 10 (before 2), `rateLimits.sendPerMinute` 600 (before 120).
 * The webhook rate limit only counts requests without a valid signature. Before, it could refuse real delivery reports from Twilio, seven.io and Telegram when many arrived at once.
@@ -40,6 +47,8 @@ The database updates itself on the first start. With several Strapi instances, s
 * If a process stopped right after a message had failed, the next channel was never tried.
 * Under load, Telegram messages could be held back longer than the limits require.
 * Variables in the link buttons of RCS cards were not filled in.
+* When a provider refused a request, for example submitting a template, the admin only said "Something went wrong". It now shows the reason.
+* Screen readers read out the explanation in the dialog that submits a template.
 * The log and the chat showed WhatsApp formatting as characters, such as `*bold*`.
 
 # [1.6.0](https://github.com/Schero94/Magic-MessageGate/compare/messagegate-v1.5.0...messagegate-v1.6.0) (2026-12-29)

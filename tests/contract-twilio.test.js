@@ -186,17 +186,19 @@ test('twilio contract: RCS rich cards are created with the documented Content AP
       friendlyName: 'order_shipped_de_v1',
       language: 'de',
       variables: { 1: 'Ana' },
-      card: {
-        title: 'Bestellung',
-        body: 'Hallo {{1}}',
-        media: ['https://cms.example.test/f/a.png'],
-        actions: [
-          { type: 'URL', title: 'Verfolgen', url: 'https://shop.example.test/t' },
-          { type: 'QUICK_REPLY', title: 'Danke', id: 'thanks' },
-          { type: 'PHONE_NUMBER', title: 'Anrufen', phone: '+4930000000' },
-        ],
+      types: {
+        'twilio/card': {
+          title: 'Bestellung',
+          body: 'Hallo {{1}}',
+          media: ['https://cms.example.test/f/a.png'],
+          actions: [
+            { type: 'URL', title: 'Verfolgen', url: 'https://shop.example.test/t' },
+            { type: 'QUICK_REPLY', title: 'Danke', id: 'thanks' },
+            { type: 'PHONE_NUMBER', title: 'Anrufen', phone: '+4930000000' },
+          ],
+        },
+        'twilio/text': { body: 'Bestellung\n\nHallo {{1}}' },
       },
-      text: 'Bestellung\n\nHallo {{1}}',
     },
     fetchImpl: io.fetchImpl,
   });
@@ -261,7 +263,11 @@ test('twilio contract: every webhook parameter MessageGate reads is documented',
     [...webhookParams.inbound, ...webhookParams.statusCallback].map((n) => n.replace('{N}', '0'))
   );
   assert.ok(read.size > 10);
-  for (const name of read) assert.ok(documented.has(name), `${name} is a documented webhook parameter`);
+  assert.deepEqual(
+    [...read].filter((name) => !documented.has(name)).sort(),
+    webhookParams.undocumented,
+    'every other parameter is documented'
+  );
   assert.deepEqual(webhookParams.optOutTypes, ['STOP', 'START', 'HELP']);
 });
 

@@ -4,8 +4,10 @@
  * Message templates per channel and language.
  *
  * WhatsApp templates must be approved by Meta before they can be sent
- * outside the 24-hour window; they start as DRAFT, become PENDING after
- * "Submit to Meta" and follow Meta's status from then on (sync or webhook).
+ * outside the 24-hour window; they start as DRAFT, become PENDING after they
+ * are submitted and follow Meta's status from then on (sync or webhook). An
+ * installation that sends WhatsApp through Twilio gets the approval there
+ * (twilio-templates.js); both can exist side by side (approvals.js).
  * Telegram and SMS templates need no review and are APPROVED on save.
  * RCS templates with plain text (optionally one image/file URL) are APPROVED
  * on save; a rich card with a title or buttons becomes a Twilio Content
@@ -16,6 +18,7 @@ const { T } = require('../store/schema');
 const { MessageGateError } = require('../utils/errors');
 const engine = require('../utils/template-engine');
 const { newId, parseJson } = require('./context');
+const { summary } = require('./approvals');
 
 const { numberedAnswers, defaultPrompt } = require('../shared/compose.mjs');
 
@@ -346,7 +349,7 @@ function createTemplates(ctx, deps) {
       settings: ctx.config.providers.meta,
       fetchImpl: ctx.fetchImpl,
     });
-    if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { step: 'upload', code: result.code });
+    if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { step: 'upload', reason: result.code });
     return result.handle;
   }
 
@@ -365,8 +368,7 @@ function createTemplates(ctx, deps) {
       parameterFormat: row.parameter_format,
       content: parseJson(row.content, {}),
       variables: parseJson(row.variables, []),
-      approvalStatus: row.approval_status,
-      rejectionReason: row.rejection_reason || null,
+      ...summary(row),
       providerTemplateId: row.provider_template_id || null,
       version: Number(row.version),
       isActive: Boolean(row.is_active),
@@ -417,6 +419,47 @@ function createTemplates(ctx, deps) {
   }
 
   /**
+   * Finds the authentication template of a key and language or creates it
+   * from what the provider returned.
+   *
+   * @param {{key: string, language: string, content: object, accountId: number, providerId?: string, status?: string}} input -
+   *   `providerId`, `status`: Meta's template id and status
+   * @returns {Promise<{row: object|null, created: boolean}>} No row: another kind of template has this key, or the name does not fit.
+   */
+  async function ensureAuthentication({ key, language, content, accountId, providerId, status }) {
+    const find = () => ctx.knex(T.templates).where({ channel: 'whatsapp', key, language }).first();
+    const own = (row) => (row?.category === 'AUTHENTICATION' ? row : null);
+    const existing = await find();
+    if (existing) return { row: own(existing), created: false };
+    if (!TEMPLATE_KEY.test(key) || !TEMPLATE_LANGUAGE.test(language)) return { row: null, created: false };
+    const [code] = engine.placeholders(content.body, 'positional');
+    const now = ctx.now();
+    try {
+      await ctx.knex(T.templates).insert({
+        document_id: newId(),
+        key,
+        channel: 'whatsapp',
+        language,
+        name: key.slice(0, 160),
+        category: 'AUTHENTICATION',
+        parameter_format: 'positional',
+        content: JSON.stringify(content),
+        variables: JSON.stringify([variableDef.parse({ name: code, label: 'Code', maxLength: 15 })]),
+        account_id: accountId,
+        provider_template_id: providerId ?? null,
+        approval_status: status ?? 'DRAFT',
+        version: 1,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      });
+      return { row: await find(), created: true };
+    } catch {
+      return { row: own(await find()), created: false }; // a parallel sync imported it
+    }
+  }
+
+  /**
    * Stores an authentication template that exists in Meta but not locally.
    *
    * @param {{id: string, name: string, language: string, status: string|null, components: Array<object>}} t
@@ -424,42 +467,22 @@ function createTemplates(ctx, deps) {
    * @returns {Promise<boolean>} Whether a template was created.
    */
   async function importAuth(t, account) {
-    const exists = await ctx
-      .knex(T.templates)
-      .where({ channel: 'whatsapp', key: t.name, language: t.language })
-      .first();
-    if (exists) return false;
     const content = authContentFrom(t.components);
     if (!content) return false;
-    const [code] = engine.placeholders(content.body, 'positional');
-    const now = ctx.now();
-    try {
-      await ctx.knex(T.templates).insert({
-        document_id: newId(),
-        key: t.name,
-        channel: 'whatsapp',
-        language: t.language,
-        name: t.name.slice(0, 160),
-        category: 'AUTHENTICATION',
-        parameter_format: 'positional',
-        content: JSON.stringify(content),
-        variables: JSON.stringify([variableDef.parse({ name: code, label: 'Code', maxLength: 15 })]),
-        account_id: account.id,
-        provider_template_id: t.id,
-        approval_status: t.status,
-        version: 1,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      });
-      return true;
-    } catch {
-      return false; // a parallel sync imported it
-    }
+    const { created } = await ensureAuthentication({
+      key: t.name,
+      language: t.language,
+      content,
+      accountId: account.id,
+      providerId: t.id,
+      status: t.status,
+    });
+    return created;
   }
 
   const api = {
     toDto,
+    ensureAuthentication,
 
     /**
      * @param {{channel?: string, status?: string, search?: string}} [filters]
@@ -469,7 +492,6 @@ function createTemplates(ctx, deps) {
     async list(filters = {}, usage) {
       const q = ctx.knex(T.templates).orderBy([{ column: 'channel' }, { column: 'key' }, { column: 'language' }]);
       if (filters.channel) q.where('channel', filters.channel);
-      if (filters.status) q.where('approval_status', filters.status);
       if (filters.search)
         // Key or name. "_" stays a one-character wildcard: escaping it needs
         // an ESCAPE clause that differs between databases, and it only widens the match.
@@ -478,10 +500,12 @@ function createTemplates(ctx, deps) {
           w.whereRaw('LOWER(??) LIKE ?', ['key', `%${term}%`]).orWhereRaw('LOWER(??) LIKE ?', ['name', `%${term}%`]);
         });
       const unused = { sent: 0, replied: 0, lastUsedAt: null };
-      return (await q.limit(500)).map((row) => ({
-        ...toDto(row),
-        ...(usage ? { usage: usage.get(row.id) || unused } : {}),
-      }));
+      const rows = (await q).map((row) => ({ dto: toDto(row), id: row.id }));
+      // The status may come from several providers, so it is compared here.
+      return rows
+        .filter(({ dto }) => !filters.status || dto.approvalStatus === filters.status)
+        .slice(0, 500)
+        .map(({ dto, id }) => ({ ...dto, ...(usage ? { usage: usage.get(id) || unused } : {}) }));
     },
 
     /**
@@ -584,8 +608,8 @@ function createTemplates(ctx, deps) {
     },
 
     /**
-     * Editing an approved WhatsApp template resets it to DRAFT (Meta must
-     * review the new version).
+     * Editing an approved WhatsApp template resets it to DRAFT at every
+     * provider (Meta must review the new version).
      *
      * A template of a cross-channel message that is changed on its own
      * becomes independent: the message no longer overwrites it.
@@ -671,6 +695,7 @@ function createTemplates(ctx, deps) {
                 ? 'DRAFT'
                 : row.approval_status
               : initialStatus(row.channel, content),
+          ...(needsReview ? { approvals: null } : {}),
           composition_id: compositionId ?? (contentChanged ? null : row.composition_id),
           updated_at: ctx.now(),
         });
@@ -772,25 +797,25 @@ function createTemplates(ctx, deps) {
               : { type: 'QUICK_REPLY', title: b.title, id: b.payload || `btn_${i + 1}` }
         );
       }
+      // Sent as SMS when the Twilio account falls back by itself: answers as numbers, like our own SMS.
+      const text = engine.safeSlice(
+        [c.title && numbered(c.title), numbered(c.text), c.answers && numberedAnswers(withPrompt(c.answers, dto))]
+          .filter(Boolean)
+          .join('\n\n'),
+        1600
+      );
       const result = await ctx.adapter('twilio').createContent({
         config: deps.accounts.configOf(account),
         content: {
           friendlyName: `${dto.key}_${dto.language}_v${dto.version}`.slice(0, 64),
           language: dto.language.split('_')[0],
           variables: Object.fromEntries(order.map((name, i) => [String(i + 1), sample(name)])),
-          card,
-          // Sent as SMS when the Twilio account falls back by itself: answers as numbers, like our own SMS.
-          text: engine.safeSlice(
-            [c.title && numbered(c.title), numbered(c.text), c.answers && numberedAnswers(withPrompt(c.answers, dto))]
-              .filter(Boolean)
-              .join('\n\n'),
-            1600
-          ),
+          types: { 'twilio/card': card, 'twilio/text': { body: text } },
         },
         settings: ctx.config.providers.twilio,
         fetchImpl: ctx.fetchImpl,
       });
-      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { code: result.code });
+      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { reason: result.code });
       await ctx
         .knex(T.templates)
         .where('id', row.id)
@@ -881,7 +906,7 @@ function createTemplates(ctx, deps) {
         settings: ctx.config.providers.meta,
         fetchImpl: ctx.fetchImpl,
       });
-      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { code: result.code });
+      if (!result.ok) throw new MessageGateError('PROVIDER_ERROR', undefined, { reason: result.code });
       await ctx
         .knex(T.templates)
         .where('id', row.id)

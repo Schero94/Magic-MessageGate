@@ -44,7 +44,8 @@ const CODES = Object.freeze({
   MARKETING_STOPPED: { status: 409, message: 'The contact stopped WhatsApp marketing messages from this business' },
   AUTH_TEMPLATE_FROM_META: {
     status: 409,
-    message: 'WhatsApp authentication templates are created in WhatsApp Manager and imported with a template sync',
+    message:
+      'WhatsApp authentication templates are created in WhatsApp Manager or the Twilio Console and imported with a template sync',
   },
   ATTACHMENT_NOT_FOUND: { status: 404, message: 'The attachment file does not exist' },
   ATTACHMENT_TYPE_NOT_ALLOWED: { status: 400, message: 'This file type cannot be sent' },

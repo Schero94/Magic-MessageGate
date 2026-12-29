@@ -1,3 +1,5 @@
+import { reasonText } from './reasons';
+
 /**
  * Reads the stable error code and safe details from a useFetchClient error.
  * The server answers `{ error: { status, message, details: { code, ... } } }`.
@@ -85,7 +87,7 @@ export function codeMessage(t, code, details = {}) {
     case 'AUTH_TEMPLATE_FROM_META':
       return t(
         'error.AUTH_TEMPLATE_FROM_META',
-        'WhatsApp authentication templates are created in WhatsApp Manager and imported with "Sync templates".'
+        'WhatsApp authentication templates are created in WhatsApp Manager or the Twilio Console and imported with "Sync templates".'
       );
     case 'ATTACHMENT_NOT_FOUND':
       return t('error.ATTACHMENT_NOT_FOUND', 'The attachment file does not exist.');
@@ -129,8 +131,8 @@ export function codeMessage(t, code, details = {}) {
     case 'LOOKUP_BUDGET_EXCEEDED':
       return t('error.LOOKUP_BUDGET_EXCEEDED', 'The monthly lookup budget is used up.');
     case 'PROVIDER_ERROR':
-      return t('error.PROVIDER_ERROR', 'The provider rejected the request ({reason}).', {
-        reason: details.reason || '-',
+      return t('error.PROVIDER_ERROR', 'The provider rejected the request: {reason}', {
+        reason: reasonText(t, details.reason) || details.reason || '-',
       });
     case 'EMBEDDED_SIGNUP_DISABLED':
       return t('error.EMBEDDED_SIGNUP_DISABLED', 'Connecting with Meta is not set up on the server yet.');

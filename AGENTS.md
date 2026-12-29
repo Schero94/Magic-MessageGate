@@ -2,7 +2,7 @@
 
 This file is for AI coding agents (Codex, Claude Code, Cursor, …) and developers who integrate with `strapi-plugin-magic-messagegate`. It is the exact contract of version 1.x (1.1 added RCS, attachments, number checks, inbound messages, dry runs, the sandbox and the outgoing webhook). Everything here matches the code in `server/src`; when in doubt, the code wins and this file is a bug.
 
-Plugin id: `magic-messagegate`. Channels: `whatsapp` (Meta WhatsApp Cloud API), `rcs` (Twilio), `telegram` (Bot API), `sms` (seven.io or Twilio).
+Plugin id: `magic-messagegate`. Channels: `whatsapp` (Meta WhatsApp Cloud API or Twilio), `rcs` (Twilio), `telegram` (Bot API), `sms` (seven.io or Twilio).
 
 The loop: **send → receive → process → automate.** Send with `messages.send`, receive every reply as a `messagegate.message.received` event, read it (`inbound.get`, `inbound.getMedia`, `conversations.history`), answer with `messages.reply`, and mark it done with `inbound.markProcessed`.
 
@@ -111,7 +111,7 @@ Unknown fields are rejected (`INVALID_REQUEST`). `dryRun` is an option (service)
 
 ### Channel chain and RCS
 
-`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (`rcs → whatsapp → telegram → sms`; a saved chain stays as it is, except that saving the settings refuses a new chain with SMS before another channel). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned 131026), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
+`auto` tries the channels of the matching routing rule, else `routing.defaultChain` (`rcs → whatsapp → telegram → sms`; a saved chain stays as it is, except that saving the settings refuses a new chain with SMS before another channel). A channel is skipped when it cannot reach the contact (the codes show up in the dry-run `steps`): no account, no consent, suppressed, WhatsApp window closed, not on WhatsApp (learned from Meta 131026 or Twilio 63024), not RCS capable (learned Twilio 63036, trusted for 72 hours, because 63036 also covers a phone that is off or offline), not linked (Telegram), attachment not possible. A terminal failure after sending (for example RCS `undelivered` with 63036) runs the next channel once.
 
 What is known before sending: Telegram reaches only contacts who linked their chat (`NOT_LINKED` otherwise). For WhatsApp and RCS there is no official check in advance, so the attempt itself is the check, and its result is remembered (WhatsApp 30 days or until the contact writes, RCS 72 hours).
 
@@ -157,6 +157,19 @@ Admin API (admin session with `templates.read` or `templates.manage`; not for AP
 
 RCS goes through a Twilio Messaging Service that holds your approved RCS sender (`messagingServiceSid` on the RCS account). MessageGate sends `To=rcs:+…`, so Twilio does not fall back on its own and MessageGate's chain decides; set `twilioFallback: true` on the account to let Twilio fall back to SMS instead (the SMS then goes out before WhatsApp and Telegram are tried). Plain-text RCS templates (`{ text, mediaUrl? }`) are approved on save; a rich card (`title`, up to 11 `buttons` of type `URL`, `PHONE_NUMBER` or `QUICK_REPLY` with `payload`) becomes a Twilio Content template with **Create on Twilio** (`POST /templates/:id/submit` with a Twilio account) and is sent with `ContentSid` and numbered `ContentVariables` in the stored `variableOrder`.
 
+### WhatsApp through Meta or Twilio
+
+A WhatsApp account has `provider: 'meta'` or `'twilio'`. `send()`, events, answers, windows and statuses are the same for both, so app code never has to know the provider. Admins can connect both; pass `accountId` only to force one.
+
+- **Approval.** Meta reviews the templates of both providers, but each provider keeps its own copy. The template DTO lists them: `approvals: [{ provider: 'meta', status, reason }, { provider: 'twilio', owner: 'AC…', contentSid: 'HX…', status, reason }]`. `approvalStatus` is the best of them, so `APPROVED` means that at least one account can send. `POST /templates/:id/submit` with `{ accountId }` submits to the provider of that account.
+- **Which account sends.** The default one, then by priority, among the accounts whose provider approved the template. If it fails because of the account (expired token, number not registered, daily limit), the next one sends the same message. With an explicit `accountId` nothing else is tried; if its copy is not approved, the call fails with `TEMPLATE_NOT_APPROVED`. Inside the 24-hour window, free text and answers go through the number the contact wrote to.
+- **Status changes.** Meta reports them by webhook. Twilio has no webhook for them, so MessageGate asks: every 5 minutes while a template waits, every 6 hours once it is approved, every hour while it is paused. `messagegate.template.status-changed` carries `provider: 'twilio'` for these.
+- **Variables.** Twilio refuses empty values. If an optional variable is empty, the message goes through Meta when Meta approved the template too; otherwise the call fails with `MISSING_VARIABLE`.
+- **Files.** Up to 16 MB through Twilio, and the name of a document comes from its URL. In a template with a file header, the file must be on the same domain as the sample Meta approved, because only the path is variable.
+- **Free text.** Up to 1,600 characters through Twilio, 4,096 through Meta. A longer text is refused with `INVALID_REQUEST` (`details.reason: 'too_long'`).
+- **Buttons, lists and links in the window.** Twilio needs a Content resource for them. MessageGate creates one per form (`mg_window_…`), without message text, and uses it for every message of that form.
+- **Contacts.** Twilio passes on usernames and business-scoped user IDs like Meta, and `STOP` revokes consent for WhatsApp.
+
 ### Attachments
 
 | Source        | Fields                          | Checks                                                                                                                                                 |
@@ -166,12 +179,12 @@ RCS goes through a Twilio Messaging Service that holds your approved RCS sender 
 
 Allowed types: `image/jpeg`, `image/png`, `application/pdf`, `video/mp4`. How each channel carries the file:
 
-| Channel  | Carries                                                                                                                                         | Limit                               |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| WhatsApp | free text → image, video or document message with caption (≤ 1024); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB |
-| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB (5 MB with `twilioFallback`)  |
-| Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link               | photo 5 MB, PDF 20 MB               |
-| SMS      | a signed, expiring download link appended to the text                                                                                           | –                                   |
+| Channel  | Carries                                                                                                                                         | Limit                                                      |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| WhatsApp | free text → image, video or document message with caption (≤ 1024); template → header media (needs an IMAGE/VIDEO/DOCUMENT header of that kind) | image 5 MB, video 16 MB, PDF 100 MB (16 MB through Twilio) |
+| RCS      | `MediaUrl` (Twilio builds a rich card with the text); not combinable with a Content template                                                    | 16 MB (5 MB with `twilioFallback`)                         |
+| Telegram | `sendPhoto` (JPEG/PNG) or `sendDocument` (PDF) by URL with the text as caption (≤ 1024); other files or longer text → signed link               | photo 5 MB, PDF 20 MB                                      |
+| SMS      | a signed, expiring download link appended to the text                                                                                           | –                                                          |
 
 A channel that cannot carry the file is skipped (`ATTACHMENT_TOO_LARGE`, `ATTACHMENT_TYPE_NOT_ALLOWED`, `ATTACHMENT_UNSUPPORTED`). Only a reference (file id or URL, name, type) is stored, encrypted; never the file. Signed links look like `https://<publicUrl>/api/magic-messagegate/files/<id>.<expiry>.<HMAC>`, are valid `attachments.linkTtlHours` (72) and are rate limited per IP; every invalid, expired or tampered link answers the same `404`. Media-library files on a remote upload provider (S3, …) and URL attachments are answered with a redirect to their public URL; local files are streamed as downloads (`Content-Disposition: attachment`, `nosniff`, sandbox CSP).
 
@@ -434,7 +447,7 @@ module.exports = {
 | `held`             | `+4915550000009` | WhatsApp: `held` (`META_HELD_FOR_QUALITY_ASSESSMENT`), no webhook follows                  |
 | `noReceipt`        | `+4915550000010` | accepted on every channel, no delivery report (for the time limit before the next channel) |
 
-Telegram sends end as `sent`. Templates submitted to Meta or Twilio are approved at once. `sandbox.simulateInbound({ to | contactId, channel?, text?, buttonPayload?, buttonTitle?, replyTo?, location?, media?: { mime, size?, filename?, caption?, duration?, expired?, mismatch? }, providerMessageId? })` stores an inbound message (the same `providerMessageId` twice returns `{ duplicate: true }`; `{ channel: 'sms', text: '2' }` counts as the second answer of the last question) and generates a synthetic file of the given type and size for the media path. `strapi-plugin-magic-messagegate/testing` exports `SANDBOX_NUMBERS`, `sandboxConfig(extra)`, `drain(strapi)` and `signDelivery(secret, timestamp, body)`. A warning is logged at startup in sandbox mode.
+Telegram sends end as `sent`. Templates submitted to Meta or Twilio are approved at once. A WhatsApp account at Twilio reports Twilio's codes (`TWILIO_63024` instead of `META_131026`, `TWILIO_63049` instead of a held message). `sandbox.simulateInbound({ to | contactId, channel?, text?, buttonPayload?, buttonTitle?, replyTo?, location?, media?: { mime, size?, filename?, caption?, duration?, expired?, mismatch? }, providerMessageId? })` stores an inbound message (the same `providerMessageId` twice returns `{ duplicate: true }`; `{ channel: 'sms', text: '2' }` counts as the second answer of the last question) and generates a synthetic file of the given type and size for the media path. `strapi-plugin-magic-messagegate/testing` exports `SANDBOX_NUMBERS`, `sandboxConfig(extra)`, `drain(strapi)` and `signDelivery(secret, timestamp, body)`. A warning is logged at startup in sandbox mode.
 
 ## Outgoing webhook
 
@@ -477,7 +490,7 @@ No phone numbers, names or message text in any payload. Every event is emitted b
 | `messagegate.media.failed`            | `{ inboundId, code, at }`                                                                               |
 | `messagegate.contact.opted-out`       | `{ channel, at }`: opt-out keyword, `/stop`, Twilio `OptOutType=STOP`, Twilio 21610, seven.io 407004    |
 | `messagegate.contact.unreachable`     | `{ channel: 'whatsapp', at }`                                                                           |
-| `messagegate.template.status-changed` | template id, key, language, new status                                                                  |
+| `messagegate.template.status-changed` | `{ name, language, status, at }`, plus `provider: 'twilio'` for a copy at Twilio                        |
 
 ```js
 strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
@@ -487,48 +500,48 @@ strapi.eventHub.on('messagegate.message.read', ({ messageId, templateKey }) => {
 
 ## Error codes
 
-| Code                          | HTTP | When                                                                                                    |
-| ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------- |
-| `INVALID_REQUEST`             | 400  | body does not match the schema                                                                          |
-| `INVALID_PHONE`               | 400  | not a valid mobile number                                                                               |
-| `MISSING_VARIABLE`            | 400  | a required template variable is missing (`details.field`)                                               |
-| `INVALID_VARIABLE`            | 400  | a variable is too long or unknown, or the rendered Telegram text is too long                            |
-| `CONFIG_INVALID`              | 400  | account, template or settings configuration is invalid (`details.field`)                                |
-| `ATTACHMENT_TYPE_NOT_ALLOWED` | 400  | the file type is not on the allow-list                                                                  |
-| `ATTACHMENT_TYPE_MISMATCH`    | 400  | the bytes, name or declared type do not match                                                           |
-| `ATTACHMENT_URL_INVALID`      | 400  | not a public `https` URL (`details.reason`), or no `publicUrl` for a local file                         |
-| `ATTACHMENT_TOO_LARGE`        | 400  | larger than every channel in the chain allows                                                           |
-| `WEBHOOK_URL_INVALID`         | 400  | the outgoing webhook URL is not public `https`                                                          |
-| `INVALID_SIGNATURE`           | 401  | webhook signature check failed                                                                          |
-| `FORBIDDEN`                   | 403  | Content API without an API token, or a paid lookup without `contacts.manage`                            |
-| `SANDBOX_ONLY`                | 403  | sandbox route or service outside `providers.mode: 'sandbox'`                                            |
-| `NOT_FOUND`                   | 404  | unknown message, inbound message, contact, template or account                                          |
-| `UNKNOWN_TEMPLATE`            | 404  | no active template with this key for the channel                                                        |
-| `ATTACHMENT_NOT_FOUND`        | 404  | the media library file does not exist                                                                   |
-| `TEMPLATE_NOT_APPROVED`       | 409  | WhatsApp template not approved by Meta yet, or RCS card not created on Twilio                           |
-| `NO_CONSENT`                  | 409  | no granted consent for the channel                                                                      |
-| `SUPPRESSED`                  | 409  | contact suppressed (opted out, blocked the bot, 131026 in the last 30 days, 130403)                     |
-| `WINDOW_CLOSED`               | 409  | free text outside the 24-hour WhatsApp window (use a template)                                          |
-| `NO_ACCOUNT`                  | 409  | no active account for the channel                                                                       |
-| `NO_ROUTE`                    | 409  | no channel in the chain can reach the contact                                                           |
-| `NOT_LINKED`                  | 409  | contact has not linked Telegram                                                                         |
-| `RCS_NOT_CAPABLE`             | 409  | the number cannot receive RCS (learned from Twilio 63036)                                               |
-| `PHONE_REQUIRED`              | 409  | WhatsApp authentication template to a contact known only by its WhatsApp user ID                        |
-| `MARKETING_STOPPED`           | 409  | WhatsApp marketing template to a contact who stopped marketing messages (131050)                        |
-| `NUMBER_INACTIVE`             | 409  | HLR says the number is not assigned (`lookup.blockInactiveNumbers`)                                     |
-| `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment                                                        |
-| `MEDIA_NOT_READY`             | 409  | inbound file pending, quarantined or failed (`details.status`, `details.code`)                          |
-| `MEDIA_NOT_STORED`            | 409  | inbound files are not stored (`inboundMedia.storage: 'none'`)                                           |
-| `DEADLINE_PASSED`             | 409  | `notAfter` has passed                                                                                   |
-| `STATE_CHANGED`               | 409  | the message changed meanwhile (retry/discard race)                                                      |
-| `CONFIRMATION_REQUIRED`       | 409  | retrying without `confirmDuplicateRisk` a message that is `uncertain` or that another channel took over |
-| `PAYLOAD_PURGED`              | 409  | the message content was already removed by retention                                                    |
-| `LOOKUP_DISABLED`             | 409  | paid lookup (Twilio or HLR) not configured                                                              |
-| `EMBEDDED_SIGNUP_DISABLED`    | 409  | Meta Embedded Signup not configured on the server                                                       |
-| `AUTH_TEMPLATE_FROM_META`     | 409  | WhatsApp authentication templates come from WhatsApp Manager ("Sync templates")                         |
-| `RATE_LIMITED`                | 429  | too many requests                                                                                       |
-| `LOOKUP_BUDGET_EXCEEDED`      | 429  | monthly lookup budget used up                                                                           |
-| `PROVIDER_ERROR`              | 502  | the provider rejected an admin action (template submit, sample upload, account test)                    |
+| Code                          | HTTP | When                                                                                                               |
+| ----------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------ |
+| `INVALID_REQUEST`             | 400  | body does not match the schema                                                                                     |
+| `INVALID_PHONE`               | 400  | not a valid mobile number                                                                                          |
+| `MISSING_VARIABLE`            | 400  | a required template variable is missing (`details.field`)                                                          |
+| `INVALID_VARIABLE`            | 400  | a variable is too long or unknown, or the rendered Telegram text is too long                                       |
+| `CONFIG_INVALID`              | 400  | account, template or settings configuration is invalid (`details.field`)                                           |
+| `ATTACHMENT_TYPE_NOT_ALLOWED` | 400  | the file type is not on the allow-list                                                                             |
+| `ATTACHMENT_TYPE_MISMATCH`    | 400  | the bytes, name or declared type do not match                                                                      |
+| `ATTACHMENT_URL_INVALID`      | 400  | not a public `https` URL (`details.reason`), or no `publicUrl` for a local file                                    |
+| `ATTACHMENT_TOO_LARGE`        | 400  | larger than every channel in the chain allows                                                                      |
+| `WEBHOOK_URL_INVALID`         | 400  | the outgoing webhook URL is not public `https`                                                                     |
+| `INVALID_SIGNATURE`           | 401  | webhook signature check failed                                                                                     |
+| `FORBIDDEN`                   | 403  | Content API without an API token, or a paid lookup without `contacts.manage`                                       |
+| `SANDBOX_ONLY`                | 403  | sandbox route or service outside `providers.mode: 'sandbox'`                                                       |
+| `NOT_FOUND`                   | 404  | unknown message, inbound message, contact, template or account                                                     |
+| `UNKNOWN_TEMPLATE`            | 404  | no active template with this key for the channel                                                                   |
+| `ATTACHMENT_NOT_FOUND`        | 404  | the media library file does not exist                                                                              |
+| `TEMPLATE_NOT_APPROVED`       | 409  | WhatsApp template not approved by Meta yet (or not for this account), or RCS card not created on Twilio            |
+| `NO_CONSENT`                  | 409  | no granted consent for the channel                                                                                 |
+| `SUPPRESSED`                  | 409  | contact suppressed (opted out, blocked the bot, not on WhatsApp in the last 30 days, 130403)                       |
+| `WINDOW_CLOSED`               | 409  | free text outside the 24-hour WhatsApp window (use a template)                                                     |
+| `NO_ACCOUNT`                  | 409  | no active account for the channel                                                                                  |
+| `NO_ROUTE`                    | 409  | no channel in the chain can reach the contact                                                                      |
+| `NOT_LINKED`                  | 409  | contact has not linked Telegram                                                                                    |
+| `RCS_NOT_CAPABLE`             | 409  | the number cannot receive RCS (learned from Twilio 63036)                                                          |
+| `PHONE_REQUIRED`              | 409  | WhatsApp authentication template to a contact known only by its WhatsApp user ID                                   |
+| `MARKETING_STOPPED`           | 409  | WhatsApp marketing template to a contact who stopped marketing messages (Meta 131050, Twilio 63033 or 63050)       |
+| `NUMBER_INACTIVE`             | 409  | HLR says the number is not assigned (`lookup.blockInactiveNumbers`)                                                |
+| `ATTACHMENT_UNSUPPORTED`      | 409  | no channel in the chain can carry the attachment                                                                   |
+| `MEDIA_NOT_READY`             | 409  | inbound file pending, quarantined or failed (`details.status`, `details.code`)                                     |
+| `MEDIA_NOT_STORED`            | 409  | inbound files are not stored (`inboundMedia.storage: 'none'`)                                                      |
+| `DEADLINE_PASSED`             | 409  | `notAfter` has passed                                                                                              |
+| `STATE_CHANGED`               | 409  | the message changed meanwhile (retry/discard race)                                                                 |
+| `CONFIRMATION_REQUIRED`       | 409  | retrying without `confirmDuplicateRisk` a message that is `uncertain` or that another channel took over            |
+| `PAYLOAD_PURGED`              | 409  | the message content was already removed by retention                                                               |
+| `LOOKUP_DISABLED`             | 409  | paid lookup (Twilio or HLR) not configured                                                                         |
+| `EMBEDDED_SIGNUP_DISABLED`    | 409  | Meta Embedded Signup not configured on the server                                                                  |
+| `AUTH_TEMPLATE_FROM_META`     | 409  | WhatsApp authentication templates come from WhatsApp Manager or the Twilio Console ("Sync templates")              |
+| `RATE_LIMITED`                | 429  | too many requests                                                                                                  |
+| `LOOKUP_BUDGET_EXCEEDED`      | 429  | monthly lookup budget used up                                                                                      |
+| `PROVIDER_ERROR`              | 502  | the provider rejected an admin action (template submit, sample upload, account test); `details.reason` is its code |
 
 Provider error codes in `errorCode` and timelines are prefixed: `META_131026`, `TG_403`, `SEVEN_…`, `TWILIO_63036`, plus `TIMEOUT`, `LEASE_EXPIRED_DURING_SEND`, `DEADLINE_PASSED`, `SANDBOX_REJECTED`. Inbound media codes are listed under "Inbound media".
 

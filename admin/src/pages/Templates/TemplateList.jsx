@@ -222,7 +222,7 @@ const Actions = ({ tpl, onOpen, onDelete }) => {
           title={t('templates.delete.title', 'Delete "{name}"?', { name: tpl.name })}
           body={t(
             'templates.delete.body',
-            'Code that sends this template key fails afterwards. The template stays at Meta. This cannot be undone.'
+            'Code that sends this template key fails afterwards. The copy at Meta or Twilio stays. This cannot be undone.'
           )}
           confirmLabel={t('templates.delete.confirm', 'Delete template')}
           onConfirm={() => onDelete(tpl)}

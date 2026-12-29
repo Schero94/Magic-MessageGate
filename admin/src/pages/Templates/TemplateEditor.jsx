@@ -17,11 +17,11 @@ import { BackButton, Layouts, Page, useNotification } from '@strapi/strapi/admin
 import { useIntl } from 'react-intl';
 import { NavLink, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
+import { ApprovalState } from '../../components/ui/ApprovalState';
 import { CopyField } from '../../components/ui/CopyField';
 import { Notice } from '../../components/ui/Notice';
 import { SectionCard } from '../../components/ui/SectionCard';
 import { ErrorState, LoadingState } from '../../components/ui/States';
-import { ApprovalBadge } from '../../components/ui/StatusBadge';
 import { UnsavedBlocker } from '../../components/ui/UnsavedBlocker';
 import { useAction } from '../../hooks/useAction';
 import { useApi } from '../../hooks/useApi';
@@ -33,6 +33,7 @@ import { PLUGIN_ID } from '../../pluginId';
 import { apiError } from '../../utils/apiError';
 import { CHANNELS, channelLabels } from '../../utils/channels';
 import { languageLabel } from '../../utils/languages.mjs';
+import { reasonText } from '../../utils/reasons';
 import { STARTER_KEYS, STARTER_LANGUAGES, starterDraft, starterLanguage } from '../../utils/starters.mjs';
 import {
   HEADER_FORMATS,
@@ -51,6 +52,7 @@ import {
   textFieldOf,
   textLimitOf,
   validateTemplate,
+  whatsappCopies,
 } from '../../utils/templates.mjs';
 import { SendMessageModal } from '../Messages/SendMessageModal';
 import { BasicsCard } from './BasicsCard';
@@ -60,7 +62,7 @@ import { HeaderSampleField } from './HeaderSampleField';
 import { InsertVariable } from './InsertVariable';
 import { AllChannelsEditorPage } from './AllChannelsEditor';
 import { StarterPicker, starterNames } from './StarterPicker';
-import { SubmitAction } from './SubmitAction';
+import { SubmitAction, metaReviewLabels, twilioCardLabels } from './SubmitAction';
 import { TemplatePreview } from './TemplatePreview';
 import { VariablesCard } from './VariablesCard';
 import { VersionsCard } from './VersionsCard';
@@ -175,7 +177,14 @@ const OneChannelEditor = () => {
   }, [createdId, navigate]);
 
   const variables = useMemo(() => (draft ? syncVariables(draft) : []), [draft]);
-  const metaAccounts = (accounts || []).filter((a) => a.provider === 'meta' && a.isActive).sort(byDefault);
+  const waAccounts = (accounts || []).filter((a) => a.channel === 'whatsapp' && a.isActive).sort(byDefault);
+  // Meta and Twilio keep and approve a WhatsApp template separately.
+  const copies = saved?.channel === 'whatsapp' ? whatsappCopies(saved, waAccounts) : [];
+  // An approved or waiting template is handed in again only on purpose, so its account comes last.
+  const reviewAccounts = copies
+    .filter((copy) => copy.accountId)
+    .sort((a, b) => Number(b.open) - Number(a.open))
+    .map((copy) => ({ id: copy.accountId, name: waAccounts.find((a) => a.id === copy.accountId).name }));
   // RCS and SMS accounts on Twilio share the credentials Content templates need; RCS ones first.
   const twilioAccounts = (accounts || [])
     .filter((a) => a.provider === 'twilio' && a.isActive)
@@ -355,6 +364,7 @@ const OneChannelEditor = () => {
   const approved = !isNew && saved?.approvalStatus;
   const canTest = rbac.messages.send && saved?.approvalStatus === 'APPROVED' && saved.isActive && !isNew;
   const rcsDraft = !isNew && isRcs && saved?.approvalStatus === 'DRAFT' && rcsNeedsContent(saved);
+  const rejections = copies.filter((copy) => copy.reason);
   const rcsCardChanged = isRcs && !isNew && !sameRcsCard(draft.content, saved?.content);
   const buttonProps = {
     buttons: c.buttons || [],
@@ -365,22 +375,13 @@ const OneChannelEditor = () => {
   };
 
   let secondaryAction = null;
-  if (!isNew && isWa && !authFromMeta && rbac.templates.submit && metaAccounts.length)
+  if (!isNew && isWa && !authFromMeta && rbac.templates.submit && reviewAccounts.length)
     secondaryAction = (
       <SubmitAction
-        accounts={metaAccounts}
+        accounts={reviewAccounts}
         disabled={Boolean(dirty)}
         icon={<PaperPlane />}
-        labels={{
-          trigger: t('editor.submit', 'Submit to Meta'),
-          title: t('editor.submit.title', 'Submit this template to Meta for review?'),
-          body: t(
-            'editor.submit.body',
-            'Meta usually decides within minutes, sometimes up to 24 hours. The status updates here by webhook or with "Sync templates".'
-          ),
-          confirm: t('editor.submit.confirm', 'Submit'),
-          account: t('editor.submit.account', 'WhatsApp account'),
-        }}
+        labels={metaReviewLabels(t, copies.length > 1)}
         onSubmit={submit}
       />
     );
@@ -390,16 +391,7 @@ const OneChannelEditor = () => {
         accounts={twilioAccounts}
         disabled={Boolean(dirty)}
         icon={<Cloud />}
-        labels={{
-          trigger: t('editor.createTwilio', 'Create on Twilio'),
-          title: t('editor.createTwilio.title', 'Create this card as a Twilio Content template?'),
-          body: t(
-            'editor.createTwilio.body',
-            'Twilio stores the rich card and a text version for phones without RCS. The template can be sent right after.'
-          ),
-          confirm: t('editor.createTwilio.confirm', 'Create'),
-          account: t('editor.createTwilio.account', 'Twilio account'),
-        }}
+        labels={twilioCardLabels(t)}
         onSubmit={submit}
       />
     );
@@ -456,7 +448,7 @@ const OneChannelEditor = () => {
             <Notice title={t('editor.auth.title', 'Authentication template from Meta')}>
               {t(
                 'editor.auth.body',
-                'Meta presets the text of authentication templates. Create and change them in WhatsApp Manager, then run "Sync templates" on the WhatsApp account. Send the code as the template variable.'
+                'Meta presets the text of authentication templates. Create and change them in WhatsApp Manager or the Twilio Console, then run "Sync templates" on the WhatsApp account. Send the code as the template variable.'
               )}
             </Notice>
           ) : null}
@@ -477,12 +469,12 @@ const OneChannelEditor = () => {
           ) : null}
           {approved ? (
             <Flex gap={3} alignItems="center" wrap="wrap">
-              <ApprovalBadge status={saved.approvalStatus} />
+              <ApprovalState status={saved.approvalStatus} copies={copies} />
               {isWa && saved.approvalStatus === 'DRAFT' ? (
                 <Typography variant="pi" textColor="neutral600">
                   {dirty
                     ? t('editor.status.saveFirst', 'Save, then submit to Meta.')
-                    : metaAccounts.length
+                    : waAccounts.length
                       ? t('editor.status.draft', 'Not submitted yet. Meta must approve it before it can be sent.')
                       : t('editor.status.noAccount', 'Connect a WhatsApp account to submit it to Meta.')}
                 </Typography>
@@ -524,11 +516,19 @@ const OneChannelEditor = () => {
               {t('editor.test.saveFirst', 'Save first, then send a test.')}
             </Typography>
           ) : null}
-          {saved?.rejectionReason ? (
-            <Notice variant="danger" title={t('editor.rejected', 'Meta rejected this template')}>
-              {saved.rejectionReason}
+          {rejections.map(({ key, name, reason }) => (
+            <Notice
+              key={key}
+              variant="danger"
+              title={
+                rejections.length > 1 || copies.length > 1
+                  ? t('editor.rejected.at', 'Meta rejected this template ({provider})', { provider: name })
+                  : t('editor.rejected', 'Meta rejected this template')
+              }
+            >
+              {reasonText(t, reason) || reason}
             </Notice>
-          ) : null}
+          ))}
 
           <Grid.Root gap={6}>
             <Grid.Item col={7} xs={12} s={12} direction="column" alignItems="stretch">

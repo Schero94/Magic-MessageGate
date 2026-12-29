@@ -209,7 +209,7 @@ export const AnalyticsPage = () => {
                 title={t('analytics.costs', 'WhatsApp pricing categories')}
                 subtitle={t(
                   'analytics.costs.subtitle',
-                  'Meta bills per delivered template message by category. See your Meta invoice for prices.'
+                  'Meta bills per delivered template message by category; through Twilio, its fee comes on top. See the invoice of your provider for prices.'
                 )}
                 fill
               >

@@ -57,6 +57,7 @@ module.exports = {
     if (cfg.worker.enabled) {
       list.push(every(() => core.outbox.run().catch(log('worker')), cfg.worker.intervalMs));
       list.push(every(() => core.outbox.maintain().catch(log('maintenance')), 30_000));
+      list.push(every(() => core.twilioTemplates.poll().catch(log('template status')), 60_000));
       list.push(every(() => core.inbound.mediaTick().catch(log('media')), cfg.worker.intervalMs));
       list.push(every(() => core.hooksOut.tick().catch(log('outgoing webhook')), cfg.worker.intervalMs));
       list.push(

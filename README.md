@@ -19,9 +19,9 @@ Send a template from your Strapi code, or from any other service, with one call.
 
 ## Features
 
-- **Four channels, one API.** WhatsApp through Meta's Cloud API, RCS through Twilio, Telegram through the Bot API, SMS through seven.io or Twilio. No vendor SDKs; each provider is a small HTTPS client.
+- **Four channels, one API.** WhatsApp through Meta's Cloud API or through Twilio, RCS through Twilio, Telegram through the Bot API, SMS through seven.io or Twilio. With two accounts on a channel, the second one takes over when the first can't send. No vendor SDKs; each provider is a small HTTPS client.
 - **One message for all channels.** Write it once, with answer buttons, a list, a question, links, a call button or a code to copy. Every channel gets its own form: a rich card on RCS, a template with buttons on WhatsApp, buttons or a real poll on Telegram, numbered answers by SMS. The preview shows all four. A tap, a vote and an SMS with "2" arrive as the same kind of answer. [How it works](#one-message-for-all-channels).
-- **Templates with variables and buttons.** Start from a ready text (order shipped, appointment, payment, pickup, feedback) in five languages or from an empty one, insert variables from a menu, add languages and channels under one key, send a test and copy the code. The editor has a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi; RCS cards become Twilio Content templates.
+- **Templates with variables and buttons.** Start from a ready text (order shipped, appointment, payment, pickup, feedback) in five languages or from an empty one, insert variables from a menu, add languages and channels under one key, send a test and copy the code. The editor has a live preview for WhatsApp, RCS rich cards, Telegram and SMS (including the SMS part count). WhatsApp templates (also with image, video or PDF headers) are submitted to Meta from Strapi, directly or through Twilio; RCS cards become Twilio Content templates.
 - **Attachments.** Send a PDF, image or video from the media library or a public https URL. WhatsApp, RCS and Telegram carry the file; SMS gets a short signed download link that expires.
 - **A log of who got what.** The message list shows the number, the sent text, the status and whether the contact answered. Open a message to read the replies, each with the number it came from. Filter by number, reply, template, status, channel or date, export the result as CSV, or read the same log through the API.
 - **Inbox.** Replies, button taps, photos, documents, voice notes and locations arrive as an exactly-once event. Files are downloaded, checked (size, type, content) and stored in the media library. Answer from code, or in the admin inbox, which works like a messenger: conversations on the left, the chat with delivery ticks on the right.
@@ -71,7 +71,7 @@ People often ask for things that WhatsApp, Telegram and SMS providers don't offe
    ```
 
 3. Build and start Strapi, then open **MessageGate** in the admin menu.
-4. **Accounts → Connect a channel.** SMS or Telegram are the quickest for a first test; WhatsApp needs a Meta app (see below).
+4. **Accounts → Connect a channel.** SMS or Telegram are the quickest for a first test; WhatsApp needs a Meta app or a WhatsApp number at Twilio (see below).
 5. **Templates → Create template**, then send it from **Messages → Send message**, or from code:
 
    ```js
@@ -109,9 +109,9 @@ _One message for all channels, with a preview of each._
 
 _The inbox: all conversations, and the open one as a chat across WhatsApp, RCS, Telegram and SMS._
 
-![Connect WhatsApp through Meta](https://schero94.github.io/Magic-MessageGate/img/connect-whatsapp.png)
+![Choosing a channel to connect: WhatsApp with Meta or Twilio, RCS, Telegram and SMS](https://schero94.github.io/Magic-MessageGate/img/connect-channel.png)
 
-_Connect WhatsApp through Meta, including the Business App QR path._
+_Connect a channel. WhatsApp works through Meta or Twilio._
 
 ![Delivery, read and reply rates per channel and template](https://schero94.github.io/Magic-MessageGate/img/analytics.png)
 
@@ -121,7 +121,21 @@ More screens (inbox, contacts, settings, RCS cards) are on the [docs site](https
 
 ## Connect your channels
 
-### WhatsApp (Meta Cloud API)
+### WhatsApp
+
+There are two ways, and your code is the same for both:
+
+|                      | Meta's Cloud API                                                          | Twilio                                                                                                                              |
+| -------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| What you need        | a Meta app and a phone number                                             | a Twilio account with a WhatsApp number, no Meta app                                                                                |
+| Who bills you        | Meta                                                                      | Twilio: Meta's price plus a fee of its own per message, sent or received ([pricing](https://www.twilio.com/en-us/whatsapp/pricing)) |
+| A good choice when   | WhatsApp is your main channel, or you want to keep using the Business App | SMS or RCS already run through Twilio, or you want one provider and one invoice for all three                                       |
+| Text inside 24 hours | up to 4,096 characters                                                    | up to 1,600 characters                                                                                                              |
+| Files                | images 5 MB, videos 16 MB, PDFs 100 MB                                    | up to 16 MB; the name of a PDF comes from its web address                                                                           |
+
+You can also connect both, for example as a backup. A WhatsApp number belongs to one provider at a time, so this takes two numbers. Meta reviews the templates in both cases, but each provider keeps its own copy: submit a template once for each, and the editor shows both states. The default account sends; when it can't, for example because its token has expired or its copy isn't approved, the other one takes over. Replies always leave through the number the contact wrote to.
+
+#### WhatsApp through Meta (Cloud API)
 
 What the account owner sets up once at Meta:
 
@@ -129,7 +143,7 @@ What the account owner sets up once at Meta:
 2. A **phone number**: a new number for the API, or your existing **WhatsApp Business App** number. Meta calls the second option _coexistence_: you keep using the app on your phone, and Strapi sends through the API.
 3. A payment method in WhatsApp Manager. Meta charges per delivered template message, by category (marketing, utility, authentication). Since 2026-10-01 Meta also charges utility templates sent inside the 24-hour window, and service messages (free-text replies) beyond 1,000 per phone number and month; see [Meta's pricing page](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing).
 
-Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
+Then, in **Accounts → Connect a channel → WhatsApp with Meta**, pick one of two ways:
 
 - **Connect with Meta (Embedded Signup).** Opens Meta's own window (Embedded Signup v5; v2 and v3 ended on 2026-10-15). Choose a new number, or choose the WhatsApp Business App and scan the QR code with the app. MessageGate exchanges the code for a token on the server (Meta's code is valid for 5 minutes) and subscribes your app to the number. Server config:
 
@@ -172,6 +186,15 @@ Then, in **Accounts → Connect a channel → WhatsApp**, pick one of two ways:
   If the Meta window can't load, the wizard says so and offers the manual path.
 
 - **Enter credentials manually.** Paste the access token, phone number ID, WhatsApp Business Account ID and app secret. MessageGate then shows the webhook URL and verify token to copy into the Meta app.
+
+#### WhatsApp through Twilio
+
+1. Register your number in the Twilio Console under **Messaging → Senders → WhatsApp senders** ([guide](https://www.twilio.com/docs/whatsapp/self-sign-up)). To try it first, use the [Twilio sandbox](https://www.twilio.com/docs/whatsapp/sandbox) with the number `+14155238886`; it only reaches phones that joined it within the last three days.
+2. **Accounts → Connect a channel → WhatsApp with Twilio**. If Twilio is already connected for SMS or RCS, MessageGate takes over that login and only needs the number. A Messaging Service works instead of a number.
+3. MessageGate tests the connection and enters its webhook URL at Twilio, so that replies arrive. An address that is already set there is never replaced. For a Messaging Service or the sandbox, enter the URL once in the Twilio Console; the account card says where.
+4. Open a template and choose **Submit to Meta** with the Twilio account. Twilio does not report the decision on its own, so MessageGate asks for it every few minutes. Templates for one-time codes are created in the Twilio Console and imported with **Sync templates**.
+
+Buttons, lists and links inside the 24-hour window work as with Meta. Twilio needs a stored form for them, so MessageGate creates one per kind of message (named `mg_window_…` in the Twilio Console). It contains no message text and is used again.
 
 ### Telegram
 
@@ -419,7 +442,7 @@ strapi
 | -------- | ---------------------------------------- | ------------------------------------------ | ----------------------------------------------------- |
 | WhatsApp | 7 days                                   | 100 MB from customers (Meta), your `maxMb` | downloaded with the access token; URL valid 5 minutes |
 | Telegram | 24 hours (MessageGate retries that long) | 20 MB (Bot API `getFile`), your `maxMb`    | photos, documents, voice notes, videos, stickers      |
-| Twilio   | until deleted                            | your `maxMb`                               | basic auth; SMS (MMS) and RCS                         |
+| Twilio   | until deleted                            | your `maxMb`                               | basic auth; SMS (MMS), RCS and WhatsApp               |
 | seven.io | –                                        | –                                          | inbound SMS text only (no media documented)           |
 
 Downloads stop at `inboundMedia.maxMb` (25 MB) while streaming, accept only allowed types, compare the first bytes with the type, remove EXIF location data from JPEG and PNG, and store the file in the media library folder **MessageGate inbound** (works with S3, Cloudinary and every other upload provider). Set **Inbound files → Do not store** to keep only metadata. Inbound messages and their files are deleted after 90 days (Settings → Inbox and files) and with a GDPR erasure; the GDPR export includes them.
@@ -537,7 +560,7 @@ Strapi creates and changes database tables at startup. For the first deploy, and
 
 ## Costs
 
-MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond 1,000 per number and month ([pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing)); MessageGate's cost estimate counts template categories only, Twilio per RCS message, seven.io or Twilio per SMS, Twilio per line-type lookup ([Lookup pricing](https://www.twilio.com/en-us/user-authentication-identity/pricing/lookup)) and seven.io per HLR check (0.01 EUR on the [seven.io price list](https://www.seven.io/en/prices/)). Lookups are cached for 30 days, and the monthly budget stops them when it is used up. Telegram is free. The sandbox costs nothing.
+MessageGate is free (MIT). The providers charge you: Meta per delivered WhatsApp template message, and since 2026-10-01 also for utility templates inside the 24-hour window and for service messages beyond 1,000 per number and month ([pricing](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing)). Through Twilio, you pay the same price plus Twilio's fee for each message, sent or received ([pricing](https://www.twilio.com/en-us/whatsapp/pricing)). MessageGate's cost estimate counts template categories only. RCS is billed per message by Twilio, SMS per message by seven.io or Twilio, line-type lookups by Twilio ([Lookup pricing](https://www.twilio.com/en-us/user-authentication-identity/pricing/lookup)) and HLR checks by seven.io (0.01 EUR each on the [seven.io price list](https://www.seven.io/en/prices/)). Lookups are cached for 30 days, and the monthly budget stops them when it is used up. Telegram is free. The sandbox costs nothing.
 
 ## FAQ
 
@@ -565,8 +588,14 @@ Only within 24 hours after the contact last wrote to you. Outside that window, M
 **Do I need Magic Mail?**
 No. It is only used for the optional, off-by-default e-mail step of the fallback chain.
 
+**Does WhatsApp also work without a Meta app?**
+Yes, through Twilio. You register the number in the Twilio Console and pay Twilio: Meta's price plus a fee per message. Everything else in MessageGate stays the same: templates, buttons, replies, delivery and read receipts. [Both ways compared](#whatsapp).
+
+**Can I switch from Meta to Twilio later?**
+Yes. Connect the Twilio account, submit your templates once more with it and make it the default. Your templates, contacts and code stay as they are. To keep the same phone number, move it to Twilio first; it cannot be connected to both at once.
+
 **Can I connect my personal WhatsApp number?**
-No. Only a WhatsApp Business App number (coexistence) or a new number can be connected through the official API.
+No. Only a WhatsApp Business App number (coexistence, with Meta's Cloud API) or a new number can be connected through the official API.
 
 **What do I need to subscribe to for Embedded Signup and coexistence?**
 On the Meta app's webhook: `messages`, `message_template_status_update` and `user_preferences`. For WhatsApp Business App numbers (coexistence) Meta also asks for `account_update`, `history`, `smb_app_state_sync` and `smb_message_echoes` ([guide](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users.md)). MessageGate accepts these webhooks but does not import synced history, contacts or messages sent from the app.

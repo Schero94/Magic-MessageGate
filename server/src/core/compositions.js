@@ -17,6 +17,7 @@ const { T } = require('../store/schema');
 const { affected } = require('../store/coordination');
 const { MessageGateError } = require('../utils/errors');
 const { newId, parseJson } = require('./context');
+const { summary } = require('./approvals');
 const { compile, validateMessage, CHANNEL_ORDER, ANSWER_KINDS, ACTION_TYPES } = require('../shared/compose.mjs');
 
 const text = (max) => z.string().max(max);
@@ -180,8 +181,7 @@ function createCompositions(ctx, deps) {
       templates[channel] = template
         ? {
             id: template.document_id,
-            approvalStatus: template.approval_status,
-            rejectionReason: template.rejection_reason || null,
+            ...summary(template),
             isActive: Boolean(template.is_active),
             // false: edited on its own or older than the message; saving leaves it alone.
             linked: template.composition_id === row.document_id,

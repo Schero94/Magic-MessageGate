@@ -13,6 +13,11 @@
  * real SMS goes to TWILIO_LIVE_TO (the owner's own phone) with a status
  * callback through a cloudflared tunnel; no Twilio configuration is changed.
  *
+ * Opt-in, paid: with LIVE_ALLOW_PAID=1, the live keys and TWILIO_WHATSAPP_TO,
+ * WhatsApp through the Twilio sandbox (+14155238886): free text and answer
+ * buttons. The phone has to join the sandbox and write to it first, because
+ * both only work within 24 hours of its last message.
+ *
  * Run: LIVE_PROVIDERS=twilio npm run test:live (keys: docs/live-tests.md).
  */
 const test = require('node:test');
@@ -173,3 +178,45 @@ test(
     });
   }
 );
+
+const whatsappSkip = optIn('twilio', {
+  flags: { LIVE_ALLOW_PAID: 'sends two real WhatsApp messages, billed by Twilio' },
+  keys: ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_WHATSAPP_TO'],
+});
+
+test('twilio live (paid): WhatsApp sandbox takes free text and answer buttons', { skip: whatsappSkip }, async () => {
+  const twilio = require('../../server/src/adapters/twilio');
+  const credentials = { accountSid: env.TWILIO_ACCOUNT_SID, authToken: env.TWILIO_AUTH_TOKEN };
+  const { fakeStrapi } = require('../helpers/strapi');
+  const { core } = await fakeStrapi({ publicUrl: 'https://cms.example.test' });
+  const account = await core.accounts.create({
+    channel: 'whatsapp',
+    provider: 'twilio',
+    name: 'Twilio sandbox',
+    config: { ...credentials, from: twilio.WHATSAPP_SANDBOX },
+  });
+  const to = env.TWILIO_WHATSAPP_TO;
+  const { row: contact } = await core.contacts.upsertByPhone(to);
+  await core.contacts.setConsent(contact.id, 'whatsapp', 'granted', 'live-test');
+  // Stands for the message the phone has sent to the sandbox.
+  const { id: accountId } = await core.accounts.getRow(account.id);
+  await core.contacts.touch(contact.id, 'inbound', Date.now(), 'whatsapp', accountId);
+  const send = async (extra) => {
+    const { id } = await core.sender.send({ to, channel: 'whatsapp', text: 'MessageGate live test', ...extra });
+    await core.outbox.tick();
+    return core.outbox.getRow(id);
+  };
+  const buttons = [
+    { payload: 'yes', title: 'Yes' },
+    { payload: 'no', title: 'No' },
+  ];
+  try {
+    for (const row of [await send(), await send({ buttons })]) {
+      assert.equal(row.status, 'sent', row.error_code);
+      assert.match(row.provider_message_id, /^(SM|MM)[0-9a-f]{32}$/);
+    }
+  } finally {
+    for (const { remote_id: sid } of await core.ctx.knex('mg_window_contents'))
+      await twilio.deleteContent({ config: credentials, sid });
+  }
+});

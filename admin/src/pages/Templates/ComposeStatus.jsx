@@ -2,19 +2,19 @@ import { Flex, Grid, LinkButton, Typography } from '@strapi/design-system';
 import { Cloud, PaperPlane } from '@strapi/icons';
 import { NavLink } from 'react-router-dom';
 
+import { ApprovalState } from '../../components/ui/ApprovalState';
 import { ConfirmAction } from '../../components/ui/ConfirmAction';
 import { SectionCard } from '../../components/ui/SectionCard';
-import { ApprovalBadge, ToneBadge } from '../../components/ui/StatusBadge';
+import { ToneBadge } from '../../components/ui/StatusBadge';
 import { useMgRBAC } from '../../hooks/useMgRBAC';
 import { useT } from '../../hooks/useT';
 import { PLUGIN_ID } from '../../pluginId';
 import { channelLabels } from '../../utils/channels';
-import { SubmitAction } from './SubmitAction';
+import { reasonText } from '../../utils/reasons';
+import { whatsappCopies } from '../../utils/templates.mjs';
+import { SubmitAction, metaReviewLabels, twilioCardLabels } from './SubmitAction';
 
 const BASE = `/plugins/${PLUGIN_ID}`;
-
-/** Channels whose templates a provider has to accept first, and that provider. */
-const REVIEWED = { whatsapp: 'meta', rcs: 'twilio' };
 
 /**
  * State of one channel: ready, waiting for a step, or a version of its own.
@@ -32,14 +32,25 @@ const REVIEWED = { whatsapp: 'meta', rcs: 'twilio' };
 const ChannelState = ({ channel, label, template, dirty, accounts, onSubmit, onReplace }) => {
   const t = useT();
   const rbac = useMgRBAC();
-  const provider = REVIEWED[channel];
   const own = template && !template.linked;
-  const waiting = template && !own && provider && ['DRAFT', 'REJECTED'].includes(template.approvalStatus);
-  const usable = accounts.filter((a) => a.provider === provider);
+  // Meta and Twilio keep and approve a WhatsApp template separately, so one can be ready while another waits.
+  const copies = template && channel === 'whatsapp' ? whatsappCopies(template, accounts) : [];
+  const usable =
+    channel === 'whatsapp'
+      ? copies
+          .filter((copy) => copy.open)
+          .map(({ accountId }) => ({ id: accountId, name: accounts.find((a) => a.id === accountId).name }))
+      : accounts.filter((a) => a.provider === 'twilio' && a.channel !== 'whatsapp');
+  const waiting =
+    template &&
+    !own &&
+    ['whatsapp', 'rcs'].includes(channel) &&
+    (['DRAFT', 'REJECTED', 'DELETED'].includes(template.approvalStatus) || copies.some((copy) => copy.open));
+  const rejected = copies.find((copy) => copy.reason)?.reason || template?.rejectionReason;
 
   let text = null;
   if (own) text = t('compose.status.own', 'Has a version of its own. Changes here do not reach it.');
-  else if (template?.rejectionReason) text = template.rejectionReason;
+  else if (rejected) text = reasonText(t, rejected) || rejected;
   else if (template && !template.isActive) text = t('compose.status.inactive', 'Switched off.');
   else if (waiting && dirty) text = t('compose.status.saveFirst', 'Save first.');
   else if (waiting && rbac.accounts.read && !usable.length)
@@ -81,29 +92,7 @@ const ChannelState = ({ channel, label, template, dirty, accounts, onSubmit, onR
         accounts={usable}
         disabled={dirty}
         icon={channel === 'whatsapp' ? <PaperPlane /> : <Cloud />}
-        labels={
-          channel === 'whatsapp'
-            ? {
-                trigger: t('editor.submit', 'Submit to Meta'),
-                title: t('editor.submit.title', 'Submit this template to Meta for review?'),
-                body: t(
-                  'editor.submit.body',
-                  'Meta usually decides within minutes, sometimes up to 24 hours. The status updates here by webhook or with "Sync templates".'
-                ),
-                confirm: t('editor.submit.confirm', 'Submit'),
-                account: t('editor.submit.account', 'WhatsApp account'),
-              }
-            : {
-                trigger: t('editor.createTwilio', 'Create on Twilio'),
-                title: t('editor.createTwilio.title', 'Create this card as a Twilio Content template?'),
-                body: t(
-                  'editor.createTwilio.body',
-                  'Twilio stores the rich card and a text version for phones without RCS. The template can be sent right after.'
-                ),
-                confirm: t('editor.createTwilio.confirm', 'Create'),
-                account: t('editor.createTwilio.account', 'Twilio account'),
-              }
-        }
+        labels={channel === 'whatsapp' ? metaReviewLabels(t, copies.length > 1) : twilioCardLabels(t)}
         onSubmit={(accountId) => onSubmit(channel, accountId)}
       />
     );
@@ -127,7 +116,7 @@ const ChannelState = ({ channel, label, template, dirty, accounts, onSubmit, onR
           {own ? (
             <ToneBadge tone="warning">{t('compose.status.ownBadge', 'Own version')}</ToneBadge>
           ) : template ? (
-            <ApprovalBadge status={template.approvalStatus} />
+            <ApprovalState status={template.approvalStatus} copies={copies} />
           ) : null}
         </Flex>
         {text ? (

@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * Answers without a button payload: a number typed as an SMS ("1") and a
- * vote in a Telegram poll. Both are mapped to the payload that a tap on a
+ * Answers without a button payload: a number typed as an SMS ("1"), a vote in
+ * a Telegram poll and an entry of a WhatsApp list that Twilio reports only by
+ * its title. All are mapped to the payload that a tap on a
  * button of another channel returns, so code and inbox see one kind of
  * answer everywhere: `kind: 'button'` with `buttonPayload` and `buttonTitle`.
  *
@@ -69,6 +70,28 @@ const asButton = (options) => ({
  * @param {{settings: object, contacts: object, outbox: object}} deps
  */
 function createAnswers(ctx, deps) {
+  /**
+   * Newest message to a contact that asked something and may be answered.
+   *
+   * @param {object} contact
+   * @param {string[]} channels
+   * @param {number} at - When the answer was received.
+   * @returns {Promise<object|undefined>}
+   */
+  async function lastQuestion(contact, channels, at) {
+    const settings = await deps.settings.get();
+    return ctx
+      .knex(T.messages)
+      .where('contact_id', contact.id)
+      .whereIn('channel', channels)
+      .whereIn('status', ['sent', 'delivered', 'read', 'uncertain'])
+      .whereNotNull('answers_sealed')
+      .andWhere('created_at', '>=', at - settings.inbound.replyWindowHours * 3_600_000)
+      .andWhere('created_at', '<=', at + CLOCK_SKEW_MS)
+      .orderBy('id', 'desc')
+      .first();
+  }
+
   return {
     /**
      * Answer to the last numbered question sent to this contact.
@@ -82,17 +105,7 @@ function createAnswers(ctx, deps) {
      * @returns {Promise<{kind: 'button', buttonPayload: string, buttonTitle: string, replyMessageDocumentId: string, replyMatch: 'recent'}|null>}
      */
     async fromText(contact, text, at) {
-      const settings = await deps.settings.get();
-      const row = await ctx
-        .knex(T.messages)
-        .where('contact_id', contact.id)
-        .whereIn('channel', ['sms', 'rcs'])
-        .whereIn('status', ['sent', 'delivered', 'read', 'uncertain'])
-        .whereNotNull('answers_sealed')
-        .andWhere('created_at', '>=', at - settings.inbound.replyWindowHours * 3_600_000)
-        .andWhere('created_at', '<=', at + CLOCK_SKEW_MS)
-        .orderBy('id', 'desc')
-        .first();
+      const row = await lastQuestion(contact, ['sms', 'rcs'], at);
       // "1" always means the newest question, even when it had fewer options.
       const answers = row ? deps.outbox.answersOf(row) : null;
       if (!answers) return null;
@@ -103,6 +116,30 @@ function createAnswers(ctx, deps) {
         replyMessageDocumentId: row.document_id,
         // The number names no message: linked by time, like any SMS answer.
         replyMatch: 'recent',
+      };
+    },
+
+    /**
+     * WhatsApp text through Twilio that is exactly one of the answers offered.
+     *
+     * @param {object} contact - Contact row.
+     * @param {string} text
+     * @param {number} at - When it was received.
+     * @param {string|null} repliedTo - Provider id of the message it quotes, when Twilio names it.
+     * @returns {Promise<{kind: 'button', buttonPayload: string, buttonTitle: string, replyMessageDocumentId: string, replyMatch: 'recent'|'quoted'}|null>}
+     */
+    async fromTitle(contact, text, at, repliedTo) {
+      const quoted = repliedTo
+        ? await ctx.knex(T.messages).where({ provider_message_id: repliedTo, contact_id: contact.id }).first()
+        : null;
+      const row = quoted || (await lastQuestion(contact, ['whatsapp'], at));
+      const answers = row ? deps.outbox.answersOf(row) : null;
+      const option = answers?.options.find((o) => plain(o.title) === plain(text));
+      if (!option) return null;
+      return {
+        ...asButton([option]),
+        replyMessageDocumentId: row.document_id,
+        replyMatch: quoted ? 'quoted' : 'recent',
       };
     },
 

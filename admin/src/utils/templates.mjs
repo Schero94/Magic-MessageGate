@@ -405,6 +405,44 @@ export function templatePayload(draft, isNew) {
   return isNew ? { ...body, key: draft.key, channel: draft.channel, language: draft.language } : body;
 }
 
+/** States of a WhatsApp template in which handing it in (again) makes sense. */
+const TO_SUBMIT = ['DRAFT', 'REJECTED', 'DELETED'];
+
+/**
+ * Copies of a WhatsApp template: Meta and every Twilio account keep and
+ * approve their own. Connected accounts without a copy are listed as DRAFT.
+ *
+ * @param {{ approvalStatus: string, approvals?: Array<{provider: string, owner?: string, status: string, reason: string | null}> }} template - Template DTO.
+ * @param {object[]} accounts - Active accounts, preferred ones first.
+ * @returns {Array<{ key: string, name: string, status: string, reason: string | null, accountId: string | null, open: boolean }>}
+ *   `open`: can be handed in with `accountId`
+ */
+export function whatsappCopies(template, accounts) {
+  const keyOf = (provider, owner) => (provider === 'twilio' ? `twilio:${owner}` : provider);
+  const copies = new Map();
+  for (const a of accounts.filter((x) => x.channel === 'whatsapp')) {
+    const key = keyOf(a.provider, a.config?.accountSid);
+    if (!copies.has(key))
+      copies.set(key, { key, provider: a.provider, accountId: a.id, status: 'DRAFT', reason: null });
+  }
+  for (const { provider, owner, status, reason } of template.approvals || []) {
+    const key = keyOf(provider, owner);
+    copies.set(key, { key, provider, accountId: null, ...copies.get(key), status, reason });
+  }
+  const list = [...copies.values()];
+  const twilio = list.filter((c) => c.provider === 'twilio');
+  return list.map(({ provider, ...copy }) => ({
+    ...copy,
+    name:
+      provider === 'meta'
+        ? 'Meta'
+        : twilio.length > 1
+          ? accounts.find((a) => a.id === copy.accountId)?.name || 'Twilio'
+          : 'Twilio',
+    open: Boolean(copy.accountId) && TO_SUBMIT.includes(copy.status),
+  }));
+}
+
 /**
  * What a Meta template status means for sending, shown next to the badge in
  * the editor. FLAGGED still sends (SENDABLE in core/sender.js); PAUSED and DISABLED do not. Meta's
@@ -428,7 +466,7 @@ export function approvalHelp(t, status) {
     case 'PAUSED':
       return t(
         'editor.status.paused',
-        'Meta paused this template, for example because of low quality. MessageGate does not send it until Meta reinstates it; the status then updates here by webhook or with "Sync templates".'
+        'Meta paused this template, for example because of low quality. MessageGate does not send it until Meta reinstates it; the status then updates here.'
       );
     case 'DISABLED':
       return t(

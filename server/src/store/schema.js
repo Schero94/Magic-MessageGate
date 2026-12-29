@@ -19,7 +19,7 @@
  * @see https://knexjs.org/guide/schema-builder.html
  */
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const T = Object.freeze({
   accounts: 'mg_accounts',
@@ -42,6 +42,7 @@ const T = Object.freeze({
   waWindows: 'mg_wa_windows',
   compositions: 'mg_compositions',
   earlyStatuses: 'mg_early_statuses',
+  windowContents: 'mg_window_contents',
 });
 
 /** @type {Array<[string, (t: any) => void]>} */
@@ -373,6 +374,21 @@ const DEFINITIONS = [
       t.index(['created_at'], 'mg_early_created_idx');
     },
   ],
+  // 1.8: Twilio sends buttons and lists inside the 24-hour WhatsApp window
+  // only through a Content resource. One per form of message and Twilio
+  // account; what differs from message to message is a variable.
+  [
+    T.windowContents,
+    (t) => {
+      t.increments('id').primary();
+      t.string('provider', 16).notNullable();
+      t.string('owner', 64).notNullable();
+      t.string('shape', 64).notNullable();
+      t.string('remote_id', 64).notNullable();
+      t.bigInteger('created_at').notNullable();
+      t.unique(['provider', 'owner', 'shape'], { indexName: 'mg_window_contents_uq' });
+    },
+  ],
 ];
 
 /**
@@ -449,6 +465,9 @@ const COLUMNS = [
   [T.messages, 'advance_after', (t) => t.integer('advance_after')],
   // 1.7: channels that were passed over for this message, with the reason.
   [T.messages, 'skipped', (t) => t.text('skipped')],
+  // 1.8: approvals of a WhatsApp template at providers other than Meta, JSON
+  // by `provider:owner` (Twilio account). Meta keeps `approval_status`.
+  [T.templates, 'approvals', (t) => t.text('approvals')],
 ];
 
 /**

@@ -1,5 +1,17 @@
 import { useCallback, useRef, useState } from 'react';
-import { Accordion, Box, Button, Field, Flex, Grid, Modal, TextInput, Typography } from '@strapi/design-system';
+import {
+  Accordion,
+  Box,
+  Button,
+  Field,
+  Flex,
+  Grid,
+  Modal,
+  SingleSelect,
+  SingleSelectOption,
+  TextInput,
+  Typography,
+} from '@strapi/design-system';
 import { ArrowLeft, Check, Cross, Eye, Message, Paperclip, PaperPlane, Phone, Sparkle } from '@strapi/icons';
 
 import { BooleanField } from '../../components/ui/BooleanField';
@@ -19,8 +31,11 @@ import {
   advancedOpen,
   credentialPayload,
   fieldsFor,
+  twilioLogins,
   validateCredentials,
   webhookHint,
+  whatsappSenderNotice,
+  withoutLogin,
 } from '../../utils/providers.mjs';
 import { reasonText } from '../../utils/reasons';
 
@@ -110,6 +125,20 @@ const fieldTexts = (t) => ({
       'The Messaging Service that contains your approved RCS sender.'
     ),
   },
+  'whatsapp:from': {
+    label: t('accounts.field.whatsapp.from', 'WhatsApp number'),
+    hint: t(
+      'accounts.field.whatsapp.from.hint',
+      'Your WhatsApp sender in the Twilio Console, with + and country code.'
+    ),
+  },
+  'whatsapp:messagingServiceSid': {
+    label: t('accounts.field.messagingServiceSid', 'Messaging service SID'),
+    hint: t(
+      'accounts.field.whatsapp.messagingServiceSid.hint',
+      'Only without a number: Twilio then chooses the sender from this service.'
+    ),
+  },
   twilioFallback: {
     label: t('accounts.field.twilioFallback', 'Let Twilio fall back to SMS by itself'),
     hint: t(
@@ -128,8 +157,16 @@ const fieldTexts = (t) => ({
 const optionTexts = (t) => ({
   whatsapp: {
     icon: <Message fill="primary600" />,
-    title: t('channel.whatsapp', 'WhatsApp'),
+    title: t('accounts.wizard.whatsappMeta', 'WhatsApp with Meta'),
     text: t('accounts.wizard.whatsapp', 'Official Cloud API by Meta. Templates, delivery and read receipts.'),
+  },
+  'whatsapp-twilio': {
+    icon: <Message fill="primary600" />,
+    title: t('accounts.wizard.whatsappTwilio', 'WhatsApp with Twilio'),
+    text: t(
+      'accounts.wizard.whatsappTwilio.text',
+      'WhatsApp, SMS and RCS with one Twilio account and one invoice. No Meta app needed.'
+    ),
   },
   rcs: {
     icon: <Sparkle fill="primary600" />,
@@ -210,12 +247,12 @@ const ChoiceTile = ({ icon, title, text, onClick, autoFocus }) => (
  * @param {object} props - Props.
  * @param {'create' | 'edit'} props.mode - Mode.
  * @param {object} [props.account] - Account DTO in edit mode.
- * @param {(channel: string) => boolean} props.hasDefault - Whether the channel already has a default account.
+ * @param {object[]} props.accounts - Connected accounts.
  * @param {() => void} props.onClose - Close.
  * @param {() => void} props.onSaved - Reload the list.
  * @returns {JSX.Element} Modal.
  */
-export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) => {
+export const AccountWizard = ({ mode, account, accounts, onClose, onSaved }) => {
   const t = useT();
   const api = useApi();
   const act = useAction();
@@ -234,6 +271,10 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
     isActive: account?.isActive ?? true,
     values: { ...(account?.config || {}) },
   }));
+  // Twilio: account whose login is used, null for a login of its own.
+  const [loginFrom, setLoginFrom] = useState(null);
+  const logins = twilioLogins(accounts);
+  const reuseLogin = !editing && provider === 'twilio' && Boolean(loginFrom);
   const [errors, setErrors] = useState({});
   const [showAdvanced, setShowAdvanced] = useState(() =>
     account
@@ -261,14 +302,20 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
    * @returns {void}
    */
   const choose = (option) => {
+    const suggested = (o) =>
+      o.channel === PROVIDER_CHANNEL[o.provider]
+        ? providers[o.provider]
+        : `${channels[o.channel]} · ${providers[o.provider]}`;
     setProvider(option.provider);
     setChannel(option.channel);
     setForm((prev) => ({
       ...prev,
-      name:
-        prev.name || (option.channel === 'rcs' ? `${channels.rcs} · ${providers.twilio}` : providers[option.provider]),
-      isDefault: !hasDefault(option.channel),
+      // A name the owner typed stays, a suggestion follows the choice.
+      name: prev.name && !CONNECT_OPTIONS.some((o) => suggested(o) === prev.name) ? prev.name : suggested(option),
+      // A second provider never takes over a channel on its own.
+      isDefault: !accounts.some((a) => a.channel === option.channel),
     }));
+    setLoginFrom(option.provider === 'twilio' ? (logins[0]?.id ?? null) : null);
     go(option.provider === 'meta' && signupConfig?.enabled ? 'whatsapp' : 'credentials');
   };
   const activeChannel = channel || PROVIDER_CHANNEL[provider];
@@ -287,13 +334,15 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
     }
     onSaved();
     setCurrent(saved);
+    // A login taken over from another account belongs to this one now, so "Correct the credentials" shows it.
+    setForm((prev) => ({ ...prev, values: { ...saved.config, ...prev.values } }));
     setResult({ account: saved, test, ...extra });
     go('result');
   };
 
   const save = async (event) => {
     event.preventDefault();
-    const found = validateCredentials(provider, form.values, current?.secretsSet, activeChannel);
+    const found = validateCredentials(provider, form.values, current?.secretsSet, activeChannel, { reuseLogin });
     if (!form.name.trim()) found.name = 'required';
     if (Object.keys(found).length) {
       setErrors(Object.fromEntries(Object.entries(found).map(([key, code]) => [key, messages[code]])));
@@ -306,7 +355,8 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
       name: form.name.trim(),
       isDefault: form.isDefault,
       isActive: form.isActive,
-      config: credentialPayload(provider, form.values, activeChannel),
+      config: credentialPayload(provider, form.values, activeChannel, { reuseLogin }),
+      ...(reuseLogin ? { loginFrom } : {}),
     };
     setBusy(true);
     try {
@@ -409,7 +459,9 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
       </Modal.Close>
     );
 
-  const credentialFields = provider ? fieldsFor(provider, activeChannel) : [];
+  const senderNotice = whatsappSenderNotice(t, result?.test?.info?.sender);
+  const allFields = provider ? fieldsFor(provider, activeChannel) : [];
+  const credentialFields = reuseLogin ? withoutLogin(allFields) : allFields;
   const advancedFields = credentialFields.filter((field) => field.advanced);
 
   /**
@@ -550,7 +602,9 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
             {step === 'credentials' && provider ? (
               <Flex direction="column" alignItems="stretch" gap={5}>
                 <Typography textColor="neutral600">
-                  {activeChannel === 'rcs' ? `${channels.rcs} · ${providers[provider]}` : providers[provider]}
+                  {activeChannel === PROVIDER_CHANNEL[provider]
+                    ? providers[provider]
+                    : `${channels[activeChannel]} · ${providers[provider]}`}
                 </Typography>
                 <Grid.Root gap={4}>
                   <Grid.Item col={12} direction="column" alignItems="stretch">
@@ -573,6 +627,37 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
                       <Field.Error />
                     </Field.Root>
                   </Grid.Item>
+                  {!editing && provider === 'twilio' && logins.length ? (
+                    <Grid.Item col={12} direction="column" alignItems="stretch">
+                      <Field.Root
+                        name="loginFrom"
+                        hint={
+                          reuseLogin
+                            ? t('accounts.login.hint', 'Account SID and keys are taken over from this account.')
+                            : undefined
+                        }
+                      >
+                        <Field.Label>{t('accounts.login', 'Twilio login')}</Field.Label>
+                        <SingleSelect
+                          value={loginFrom ?? 'new'}
+                          onChange={(value) => {
+                            setLoginFrom(value === 'new' ? null : value);
+                            setErrors({});
+                          }}
+                        >
+                          {logins.map((a) => (
+                            <SingleSelectOption key={a.id} value={a.id}>
+                              {t('accounts.login.same', 'Same as "{name}"', { name: a.name })}
+                            </SingleSelectOption>
+                          ))}
+                          <SingleSelectOption value="new">
+                            {t('accounts.login.other', 'Another Twilio account')}
+                          </SingleSelectOption>
+                        </SingleSelect>
+                        <Field.Hint />
+                      </Field.Root>
+                    </Grid.Item>
+                  ) : null}
                   {credentialFields.filter((field) => !field.advanced).map(renderField)}
                 </Grid.Root>
                 {advancedFields.length ? (
@@ -676,8 +761,13 @@ export const AccountWizard = ({ mode, account, hasDefault, onClose, onSaved }) =
                     name="webhookUrl"
                     label={t('accounts.webhookUrl', 'Webhook URL')}
                     value={result.account.webhookUrl}
-                    hint={webhookHint(t, result.account.provider)}
+                    hint={webhookHint(t, result.account.provider, result.account.channel)}
                   />
+                ) : null}
+                {senderNotice ? (
+                  <Notice variant={senderNotice.variant} title={senderNotice.title}>
+                    {senderNotice.text}
+                  </Notice>
                 ) : null}
                 {result.account.provider === 'meta' && !result.steps ? (
                   verifyToken ? (

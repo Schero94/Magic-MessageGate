@@ -12,6 +12,8 @@ const { parsePhone } = require('../utils/phone');
 const engine = require('../utils/template-engine');
 const { isSensitive, telegramText } = require('./message-content');
 const { whatsappSessionForm, TELEGRAM_CAPTION } = require('../shared/compose.mjs');
+const { contentVariables } = require('../adapters/twilio-content');
+const { SENDABLE, remoteOf, statusAt } = require('./approvals');
 
 /**
  * Reply buttons on a free-text message (WhatsApp interactive, Telegram
@@ -83,8 +85,10 @@ const sendSchema = z
   });
 
 const PRIORITY = { high: 10, normal: 100, low: 200 };
-/** Template statuses that can be sent (Meta FLAGGED templates still send). */
-const SENDABLE = ['APPROVED', 'FLAGGED'];
+/** Not on WhatsApp, or not reachable there: Meta 131026 and what Twilio makes of it. */
+const NOT_ON_WHATSAPP = new Set(['META_131026', 'TWILIO_63003', 'TWILIO_63024']);
+/** The contact stopped marketing messages from this business. */
+const MARKETING_STOPPED = new Set(['META_131050', 'TWILIO_63033', 'TWILIO_63050']);
 const HEADER_KIND = { IMAGE: 'image', VIDEO: 'video', DOCUMENT: 'document' };
 
 /**
@@ -101,7 +105,7 @@ const mask = (value) => {
 
 /**
  * @param {import('./context').CoreContext} ctx
- * @param {{settings: object, accounts: object, templates: object, contacts: object, outbox: object, lookup: object, attachments: object}} deps
+ * @param {{settings: object, accounts: object, templates: object, twilioTemplates: object, contacts: object, outbox: object, lookup: object, attachments: object}} deps
  */
 function createSender(ctx, deps) {
   /**
@@ -122,6 +126,10 @@ function createSender(ctx, deps) {
     }
     return settings.routing.defaultChain;
   }
+
+  /** @param {object} account @param {object} payload @returns {string|null} Why the account cannot send it. */
+  const refusal = (account, payload) =>
+    ctx.adapter(account.provider).refuses?.(deps.accounts.configOf(account), payload) ?? null;
 
   /** @param {object} contact */
   const phoneOf = (contact) => contact._e164 || deps.contacts.phoneOf(contact);
@@ -180,18 +188,19 @@ function createSender(ctx, deps) {
    * @param {object} seed - template key, language, variables, text, transactional
    * @param {object} settings
    * @param {object|null} given - resolved attachment of the request
-   * @returns {Promise<{ok: true, template: object|null, to: string, accountId: number|null, file: object|null, plan: object|null, session: string|null}|{ok: false, code: string}>}
-   *   `session`: WhatsApp form for a message inside the 24-hour window instead of the template
+   * @returns {Promise<{ok: true, template: object|null, to: string, accountId: number|null, accounts: object[], file: object|null, plan: object|null, session: string|null}|{ok: false, code: string}>}
+   *   `accounts`: rows that may send it, in order; `session`: WhatsApp form for a message inside the 24-hour window instead of the template
    */
   async function eligible(channel, contact, seed, settings, given) {
     let template = null;
+    let templateRow = null;
     // A cross-channel message can go out in its native window form, which
     // needs no approval and can show a list.
     let sessionForm = null;
     if (seed.template) {
-      const row = await deps.templates.resolve(channel, seed.template, seed.language);
-      if (!row) return { ok: false, code: 'UNKNOWN_TEMPLATE' };
-      template = deps.templates.toDto(row);
+      templateRow = await deps.templates.resolve(channel, seed.template, seed.language);
+      if (!templateRow) return { ok: false, code: 'UNKNOWN_TEMPLATE' };
+      template = deps.templates.toDto(templateRow);
       if (channel === 'whatsapp' && template.compositionId) sessionForm = whatsappSessionForm(template.content);
       const approved = SENDABLE.includes(template.approvalStatus);
       if ((channel === 'whatsapp' || channel === 'rcs') && !approved && !sessionForm)
@@ -224,23 +233,38 @@ function createSender(ctx, deps) {
       if (consent !== 'granted') return { ok: false, code: 'NO_CONSENT' };
     }
     let accountId = null;
+    let accounts;
     if (seed.accountId) {
       const account = await deps.accounts.getRow(seed.accountId);
       if (!account || account.channel !== channel || !account.is_active) return { ok: false, code: 'NO_ACCOUNT' };
       accountId = account.id;
-    } else if (!(await deps.accounts.forChannel(channel)).length) {
-      return { ok: false, code: 'NO_ACCOUNT' };
+      accounts = [account];
+    } else {
+      accounts = await deps.accounts.forChannel(channel);
+      if (!accounts.length) return { ok: false, code: 'NO_ACCOUNT' };
     }
     let session = null;
-    if (channel === 'whatsapp' && (!seed.template || sessionForm)) {
-      const window = await openWindow(contact, accountId);
-      if (!seed.template && !window.open) return { ok: false, code: 'WINDOW_CLOSED' };
-      const approved = !template || SENDABLE.includes(template.approvalStatus);
-      if (!window.open && !approved) return { ok: false, code: 'TEMPLATE_NOT_APPROVED' };
-      // An approved template stays the first choice, except for a list,
-      // which only exists inside the window.
-      if (window.open && sessionForm && (!approved || sessionForm === 'list')) session = sessionForm;
-      if (window.open && (!seed.template || session)) accountId = window.accountId;
+    if (channel === 'whatsapp') {
+      // Meta and Twilio approve a template separately: it can only go out
+      // through an account whose provider approved it.
+      const able = accounts.filter(
+        (a) => !template || SENDABLE.includes(statusAt(templateRow, a, deps.accounts.configOf(a)))
+      );
+      if (!seed.template || sessionForm) {
+        const window = await openWindow(contact, accountId);
+        if (!seed.template && !window.open) return { ok: false, code: 'WINDOW_CLOSED' };
+        // An approved template stays the first choice, except for a list,
+        // which only exists inside the window.
+        if (window.open && sessionForm && (!able.length || sessionForm === 'list')) session = sessionForm;
+        if (window.open && window.accountId && (!seed.template || session)) {
+          accountId = window.accountId;
+          accounts = accounts.filter((a) => a.id === accountId);
+        }
+      }
+      if (!session) {
+        if (!able.length) return { ok: false, code: 'TEMPLATE_NOT_APPROVED' };
+        if (template) accounts = able;
+      }
     }
     let plan = null;
     let file = given;
@@ -262,7 +286,12 @@ function createSender(ctx, deps) {
           : await deps.accounts.forChannel(channel);
         mmsFallback = candidates.some((a) => a && deps.accounts.configOf(a).twilioFallback === true);
       }
-      plan = deps.attachments.plan(channel, file, { mmsFallback });
+      if (channel === 'whatsapp') {
+        // Twilio takes smaller files than Meta: accounts that cannot carry this one are left out.
+        const plans = accounts.map((a) => deps.attachments.plan(channel, file, { provider: a.provider }));
+        accounts = accounts.filter((_, i) => plans[i].mode !== 'unsupported');
+        plan = plans.find((p) => p.mode !== 'unsupported') || plans[0];
+      } else plan = deps.attachments.plan(channel, file, { mmsFallback });
       if (plan.mode === 'unsupported') return { ok: false, code: plan.code };
       if (channel === 'whatsapp' && template) {
         const kind = HEADER_KIND[template.content.header?.format];
@@ -270,7 +299,37 @@ function createSender(ctx, deps) {
       }
       if (channel === 'rcs' && template?.content.contentSid) return { ok: false, code: 'ATTACHMENT_UNSUPPORTED' };
     }
-    return { ok: true, template, to, accountId, file, plan, session };
+    const approvals = channel === 'whatsapp' && templateRow ? remoteOf(templateRow) : {};
+    return { ok: true, template, to, accountId, accounts, approvals, file, plan, session };
+  }
+
+  /**
+   * Approved WhatsApp template as each provider wants it: Meta takes the
+   * components, a Twilio account the id of its own copy with numbered
+   * variables. A message can then go out through whichever account works.
+   *
+   * @param {object} payload - From `engine.render`.
+   * @param {object} check - Result of `eligible`.
+   * @param {object} seed
+   * @param {{link: string}|null} headerMedia
+   * @returns {object}
+   * @throws {MessageGateError} MISSING_VARIABLE, ATTACHMENT_UNSUPPORTED when no account can take it
+   */
+  function forProviders(payload, { template, accounts, approvals }, seed, headerMedia) {
+    const meta = accounts.some((a) => a.provider === 'meta');
+    const values = engine.valuesOf(template, seed.variables);
+    const twilio = {};
+    let problem = null;
+    for (const account of accounts.filter((a) => a.provider === 'twilio')) {
+      const { accountSid } = deps.accounts.configOf(account);
+      const approval = approvals[`twilio:${accountSid}`];
+      const filled = contentVariables(approval, values, headerMedia?.link ?? null);
+      if (filled.code) problem = filled;
+      else twilio[accountSid] = { contentSid: approval.id, contentVariables: filled.contentVariables };
+    }
+    const viaTwilio = Object.keys(twilio).length > 0;
+    if (!meta && !viaTwilio) throw new MessageGateError(problem.code, undefined, { field: problem.field });
+    return { ...payload, ...(meta ? {} : { meta: false }), ...(viaTwilio ? { twilio } : {}) };
   }
 
   /**
@@ -282,7 +341,8 @@ function createSender(ctx, deps) {
    * @param {{settings: object, dryRun: boolean}} options
    * @returns {Promise<{payload: object, preview?: string}>}
    */
-  async function renderFor(channel, { template, accountId, file, plan, session }, seed, { settings, dryRun }) {
+  async function renderFor(channel, check, seed, { settings, dryRun }) {
+    const { template, accountId, file, plan, session } = check;
     const link = () => deps.attachments.createLink(file, settings.attachments.linkTtlHours, { dryRun });
     let rendered;
     if (template) {
@@ -303,6 +363,8 @@ function createSender(ctx, deps) {
       } catch (error) {
         throw new MessageGateError(error.code || 'INVALID_VARIABLE', undefined, error.details);
       }
+      if (channel === 'whatsapp' && !session)
+        rendered.payload = forProviders(rendered.payload, check, seed, headerMedia);
       if (channel === 'telegram')
         rendered.html = [rendered.payload.text, engine.escapeHtml(rendered.payload.question || '')]
           .filter(Boolean)
@@ -318,7 +380,12 @@ function createSender(ctx, deps) {
               buttons: seed.buttons.map((b) => ({ id: b.payload, title: engine.clean(b.title) })),
             },
           };
-        } else rendered = { payload: { kind: 'text', text: engine.safeSlice(text, 4096) } };
+        } else {
+          rendered = { payload: { kind: 'text', text: engine.safeSlice(text, 4096) } };
+          // Twilio takes shorter texts than Meta; cutting it would lose the end.
+          if (!file && check.accounts.length && check.accounts.every((a) => refusal(a, rendered.payload)))
+            throw new MessageGateError('INVALID_REQUEST', undefined, { field: 'text', reason: 'too_long' });
+        }
       } else if (channel === 'telegram') {
         rendered = { payload: { text: engine.escapeHtml(text) } };
         if (seed.buttons?.length) {
@@ -710,9 +777,7 @@ function createSender(ctx, deps) {
           out.to = mask(check.to);
           out.payload = rendered.payload;
           out.preview = rendered.preview ?? null;
-          const account = check.accountId
-            ? await deps.accounts.getRowById(check.accountId)
-            : (await deps.accounts.forChannel(channel))[0];
+          const account = check.accounts[0];
           out.account = account ? { id: account.document_id, provider: account.provider, name: account.name } : null;
         }
         if (!out.channel) {
@@ -731,8 +796,9 @@ function createSender(ctx, deps) {
     /**
      * Failure handler for the outbox: marks WhatsApp reachability, marketing
      * opt-out and blocks, RCS capability, and runs the next step of the
-     * fallback chain. Meta codes:
-     * https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes
+     * fallback chain. Codes:
+     * https://developers.facebook.com/docs/whatsapp/cloud-api/support/error-codes ,
+     * https://www.twilio.com/docs/api/errors
      * Called for terminal failures, which are always "not delivered", and
      * with `NOT_DELIVERED_IN_TIME` when the owner's time limit has passed.
      * One message has at most one successor, however often this runs.
@@ -743,11 +809,10 @@ function createSender(ctx, deps) {
      *   could; null when there was nothing to try.
      */
     async onFailure(row, code) {
-      if (row.contact_id && row.channel === 'whatsapp' && code === 'META_131026') {
+      if (row.contact_id && row.channel === 'whatsapp' && NOT_ON_WHATSAPP.has(code)) {
         await deps.contacts.setWhatsappReachability(row.contact_id, 'unreachable');
       }
-      // 131050: the user stopped marketing messages from this business.
-      if (row.contact_id && row.channel === 'whatsapp' && code === 'META_131050') {
+      if (row.contact_id && row.channel === 'whatsapp' && MARKETING_STOPPED.has(code)) {
         await deps.contacts.setWhatsappMarketing(row.contact_id, true);
       }
       // 130403: WhatsApp blocks the conversation (the business blocked the
@@ -761,6 +826,7 @@ function createSender(ctx, deps) {
       if (row.contact_id && row.channel === 'telegram' && code === 'TG_403') {
         await deps.contacts.suppress(row.contact_id, 'telegram', 'blocked_bot');
       }
+      await deps.twilioTemplates.learn(row, code, deps.outbox.payloadOf(row)?.payload ?? null);
       const chain = JSON.parse(row.chain || '[]');
       if (!chain.length || row.advanced_at || !row.contact_id || Number(row.not_after) <= ctx.now()) return null;
       const successor = await deps.outbox.fallbackFor(row.id);

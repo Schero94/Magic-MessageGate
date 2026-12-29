@@ -170,7 +170,7 @@ module.exports = ({ strapi }) => {
     // The Meta verify token must be pasted into the Meta app dashboard for
     // manually connected numbers; POST (not GET) keeps it out of caches and logs.
     revealVerifyToken: write((ctx) => core().accounts.verifyToken(paramId(ctx))),
-    syncTemplates: write((ctx) => core().templates.syncFromMeta(paramId(ctx))),
+    syncTemplates: write((ctx) => core().syncTemplates(paramId(ctx))),
 
     // Templates
     listTemplates: read(async (ctx) => {
@@ -200,12 +200,7 @@ module.exports = ({ strapi }) => {
       const vars = z.record(z.string().max(60), z.string().max(1024)).optional().parse(ctx.request.body?.variables);
       return core().templates.preview(paramId(ctx), vars);
     }),
-    submitTemplate: write(async (ctx) => {
-      const accountId = id.parse(ctx.request.body?.accountId);
-      const row = await core().templates.getRow(paramId(ctx));
-      if (row?.channel === 'rcs') return core().templates.submitToTwilio(paramId(ctx), accountId);
-      return core().templates.submitToMeta(paramId(ctx), accountId);
-    }),
+    submitTemplate: write((ctx) => core().submitTemplate(paramId(ctx), id.parse(ctx.request.body?.accountId))),
 
     // Cross-channel messages: one text, one template per channel
     listCompositions: read(() => core().compositions.list()),

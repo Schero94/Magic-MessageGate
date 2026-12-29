@@ -109,7 +109,13 @@ const schema = z
         telegram: z.object({ baseUrl: url.optional(), timeoutMs }).strict().prefault({}),
         seven: z.object({ baseUrl: url.optional(), timeoutMs }).strict().prefault({}),
         twilio: z
-          .object({ baseUrl: url.optional(), lookupBaseUrl: url.optional(), contentBaseUrl: url.optional(), timeoutMs })
+          .object({
+            baseUrl: url.optional(),
+            lookupBaseUrl: url.optional(),
+            contentBaseUrl: url.optional(),
+            messagingBaseUrl: url.optional(),
+            timeoutMs,
+          })
           .strict()
           .prefault({}),
       })
